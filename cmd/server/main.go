@@ -10,20 +10,26 @@ import (
 	"strings"
 	"syscall"
 
+	"assistant_ai/internal/ai/agent"
 	"assistant_ai/internal/ai/guard"
 	"assistant_ai/internal/ai/llm"
 	"assistant_ai/internal/ai/prompt"
+	"assistant_ai/internal/ai/rag"
 	"assistant_ai/internal/ai/rewriter"
+	aiTool "assistant_ai/internal/ai/tool"
 	"assistant_ai/internal/config"
 	"assistant_ai/internal/handler"
 	"assistant_ai/internal/model"
 	"assistant_ai/internal/pkg/auth"
+	"assistant_ai/internal/pkg/cache"
 	"assistant_ai/internal/pkg/database"
 	"assistant_ai/internal/pkg/logger"
+	"assistant_ai/internal/pkg/ratelimit"
 	"assistant_ai/internal/pkg/storage"
 	"assistant_ai/internal/repo"
 	"assistant_ai/internal/router"
 	"assistant_ai/internal/service"
+	"github.com/cloudwego/eino/components/embedding"
 	einoModel "github.com/cloudwego/eino/components/model"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
@@ -48,16 +54,13 @@ func ensureDevGuestUser(ctx context.Context, userRepo repo.UserRepository) (stri
 		return "", err
 	}
 
-	salt, err := auth.GenerateSalt()
-	if err != nil {
-		return "", err
-	}
 	guest := &model.User{
 		ID:           devGuestUserID,
 		Username:     "dev_guest",
-		PasswordHash: auth.HashPassword("dev_guest_only", salt),
-		Salt:         salt,
+		PasswordHash: auth.HashPassword("dev_guest_only"),
+		Salt:         "",
 		Nickname:     "本地调试访客",
+		Role:         model.UserRoleAdmin,
 		Status:       model.UserStatusActive,
 	}
 	if err := userRepo.Create(ctx, guest); err != nil {
@@ -104,10 +107,11 @@ func main() {
 
 	// 4. 初始化 PostgreSQL（dev 环境未配置 DB_PASSWORD 时允许跳过）
 	var (
-		db       *gorm.DB
-		userRepo repo.UserRepository
-		convRepo repo.ConversationRepository
-		attRepo  repo.AttachmentRepository
+		db            *gorm.DB
+		userRepo      repo.UserRepository
+		convRepo      repo.ConversationRepository
+		attRepo       repo.AttachmentRepository
+		knowledgeRepo repo.KnowledgeRepository
 	)
 	if strings.EqualFold(cfg.App.Env, "prod") || strings.TrimSpace(cfg.Database.Password) != "" {
 		if err := cfg.ValidateDatabase(); err != nil {
@@ -132,6 +136,7 @@ func main() {
 		userRepo = repo.NewUserRepository(db)
 		convRepo = repo.NewConversationRepository(db)
 		attRepo = repo.NewAttachmentRepository(db)
+		knowledgeRepo = repo.NewKnowledgeRepository(db)
 		log.Info("postgres connected and repositories initialized",
 			zap.String("host", cfg.Database.Host),
 			zap.Int("port", cfg.Database.Port),
@@ -238,6 +243,117 @@ func main() {
 		zap.Bool("optimizer_enabled", optimizer != nil),
 	)
 
+	// 6.8 初始化 Redis、RAG Embedder 与检索器（火山方舟 doubao-embedding-vision + pgvector）
+	var (
+		redisCache   *cache.RedisCache
+		embedder     embedding.Embedder
+		ragRetriever *rag.Retriever
+		knowledgeSvc *service.KnowledgeService
+	)
+	if strings.TrimSpace(cfg.Redis.Addr) != "" {
+		rc, rcErr := cache.NewRedis(cfg.Redis)
+		if rcErr != nil {
+			log.Warn("connect redis failed; continuing without redis cache",
+				zap.String("addr", cfg.Redis.Addr),
+				zap.Error(rcErr),
+			)
+		} else {
+			redisCache = rc
+			defer func() { _ = redisCache.Close() }()
+			log.Info("redis connected", zap.String("addr", cfg.Redis.Addr), zap.Int("db", cfg.Redis.DB))
+		}
+	}
+
+	if knowledgeRepo != nil && strings.TrimSpace(cfg.AI.Embedding.APIKey) != "" {
+		emb, err := rag.NewArkEmbedder(cfg.AI.Embedding)
+		if err != nil {
+			log.Warn("init ark embedder failed; rag disabled", zap.Error(err))
+		} else {
+			embedder = emb
+			ragRetriever = rag.NewRetriever(embedder, knowledgeRepo, cfg.AI.RAG.TopK, cfg.AI.RAG.MinScore, log)
+			ragRetriever.SetDictionary(dict)
+			knowledgeSvc = service.NewKnowledgeService(knowledgeRepo, embedder, ragRetriever, log, cfg.AI.RAG.MaxChunkChars)
+			if !cfg.AI.RAG.Enabled {
+				ragRetriever = nil
+			}
+			log.Info("rag embedding and hybrid retriever initialized",
+				zap.String("embedding_model", cfg.AI.Embedding.Model),
+				zap.Bool("rag_auto_inject", ragRetriever != nil),
+			)
+		}
+	}
+
+	// 6.9 初始化 Eino MCP Client（支持懒连接与断线重连）、版本监听器与动态 RAG 反哺器
+	var (
+		mcpClient     *aiTool.AramMayhemMCPClient
+		mcpCaller     aiTool.MCPCaller
+		dynamicSyncer *rag.DynamicSyncer
+		chatAgent     *agent.ToolRunner
+	)
+	watcherCtx, watcherCancel := context.WithCancel(context.Background())
+	defer watcherCancel()
+
+	if cfg.MCP.AramMayhem.Enabled && strings.TrimSpace(cfg.MCP.AramMayhem.Endpoint) != "" {
+		cli, mcpErr := aiTool.NewLazyAramMayhemMCPClient(
+			context.Background(),
+			cfg.MCP.AramMayhem.Endpoint,
+			cfg.MCP.AramMayhem.Timeout,
+			log,
+		)
+		if mcpErr != nil {
+			log.Warn("init arammayhem mcp client failed",
+				zap.String("endpoint", cfg.MCP.AramMayhem.Endpoint),
+				zap.Error(mcpErr),
+			)
+		} else {
+			mcpClient = cli
+			mcpCaller = cli
+			defer func() { _ = cli.Close() }()
+		}
+	}
+
+	if mcpCaller != nil || redisCache != nil {
+		dynamicSyncer = rag.NewDynamicSyncer(
+			knowledgeRepo,
+			embedder,
+			redisCache,
+			mcpCaller,
+			dict,
+			cfg.AI.RAG.MaxChunkChars,
+			cfg.MCP.AramMayhem.PatchTTL,
+			log,
+		)
+		if ragRetriever != nil {
+			ragRetriever.SetPatchProvider(dynamicSyncer.GetLatestPatch)
+		}
+		if knowledgeSvc != nil {
+			knowledgeSvc.SetDynamicSyncer(dynamicSyncer)
+		}
+		if mcpCaller != nil {
+			dynamicSyncer.StartPatchWatcher(watcherCtx, cfg.MCP.AramMayhem.PatchTTL)
+		}
+	}
+
+	if chatModel != nil && mcpCaller != nil {
+		var onToolResult agent.ToolResultHook
+		if dynamicSyncer != nil {
+			onToolResult = func(toolName, resultText string) {
+				if toolName == "get_champion_build" {
+					dynamicSyncer.SyncChampionBuildJSONAsync(resultText)
+				}
+			}
+		}
+		runner, runnerErr := agent.NewLazyToolRunner(context.Background(), chatModel, mcpCaller.Tools, 4, onToolResult, log)
+		if runnerErr != nil {
+			log.Warn("init eino tool runner failed; chat will run without mcp tool calling", zap.Error(runnerErr))
+		} else {
+			chatAgent = runner
+			log.Info("eino mcp tool runner initialized for chat agent (lazy reconnect enabled)",
+				zap.Int("initial_tool_count", len(mcpCaller.Tools())),
+			)
+		}
+	}
+
 	// 7. 组装文件存储与业务服务
 	var (
 		authSvc  *service.AuthService
@@ -271,12 +387,16 @@ func main() {
 			cfg.AI.Memory.MaxMessages,
 			service.WithChatPipeline(inputGuard, optimizer),
 			service.WithChatMultimodal(visionModel, fileSvc),
+			service.WithChatRAG(ragRetriever),
+			service.WithChatAgent(chatAgent),
 		)
 	}
 	if guideModel != nil {
 		guideOpts := []service.GuideOption{
 			service.WithGuidePipeline(inputGuard, optimizer),
 			service.WithGuideMultimodal(visionJSONModel, fileSvc),
+			service.WithGuideRAG(ragRetriever),
+			service.WithGuideDynamicSync(dynamicSyncer),
 		}
 		if convRepo != nil {
 			guideOpts = append(guideOpts, service.WithGuidePersistence(convRepo, cfg.AI.LLM.Model, cfg.AI.Memory.MaxMessages))
@@ -296,19 +416,45 @@ func main() {
 		)
 	}
 
-	// 8. 初始化 Gin 路由与 HTTP 服务
+	// 8. 初始化限流器、Gin 路由与 HTTP 服务
+	var (
+		rateLimiter *ratelimit.Limiter
+		redisPinger func(context.Context) error
+		mcpPinger   func(context.Context) error
+	)
+	if redisCache != nil {
+		redisPinger = redisCache.Ping
+		if cfg.RateLimit.Enabled {
+			rateLimiter = ratelimit.NewLimiter(redisCache, log)
+			log.Info("redis rate limiter and daily quota initialized",
+				zap.Int("rpm", cfg.RateLimit.RequestsPerMinute),
+				zap.Int("ai_rpm", cfg.RateLimit.AIRequestsPerMinute),
+				zap.Int("daily_ai_quota", cfg.RateLimit.DailyAIQuota),
+				zap.Int("daily_upload_quota", cfg.RateLimit.DailyUploadQuota),
+			)
+		}
+	}
+	if mcpClient != nil {
+		mcpPinger = mcpClient.Ping
+	}
+
 	engine := router.New(router.Dependencies{
-		Logger:         log,
-		DB:             db,
-		JWTManager:     jwtMgr,
-		AuthDisabled:   !cfg.Auth.Enabled,
-		DefaultUserID:  defaultUserID,
-		PromptRegistry: promptReg,
-		AuthHandler:    handler.NewAuthHandler(authSvc, log),
-		ChatHandler:    handler.NewChatHandler(chatSvc, log),
-		GuideHandler:   handler.NewGuideHandler(guideSvc, log),
-		FileHandler:    handler.NewFileHandler(fileSvc, log),
-		Debug:          cfg.App.Debug,
+		Logger:           log,
+		DB:               db,
+		RedisPinger:      redisPinger,
+		MCPPinger:        mcpPinger,
+		RateLimiter:      rateLimiter,
+		RateLimitConfig:  cfg.RateLimit,
+		JWTManager:       jwtMgr,
+		AuthDisabled:     !cfg.Auth.Enabled,
+		DefaultUserID:    defaultUserID,
+		PromptRegistry:   promptReg,
+		AuthHandler:      handler.NewAuthHandler(authSvc, log),
+		ChatHandler:      handler.NewChatHandler(chatSvc, log),
+		GuideHandler:     handler.NewGuideHandler(guideSvc, log),
+		FileHandler:      handler.NewFileHandler(fileSvc, log),
+		KnowledgeHandler: handler.NewKnowledgeHandler(knowledgeSvc, log),
+		Debug:            cfg.App.Debug,
 	})
 
 	srv := &http.Server{

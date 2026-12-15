@@ -1,13 +1,17 @@
 package router
 
 import (
+	"fmt"
 	"net/http"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 
+	"assistant_ai/internal/model"
 	"assistant_ai/internal/pkg/auth"
 	"assistant_ai/internal/pkg/logger"
+	"assistant_ai/internal/pkg/ratelimit"
 	"assistant_ai/internal/pkg/response"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -18,6 +22,7 @@ const (
 	headerRequestID     = "X-Request-ID"
 	headerAuthorization = "Authorization"
 	headerUserID        = "X-User-ID"
+	headerUserRole      = "X-User-Role"
 	bearerPrefix        = "Bearer "
 )
 
@@ -111,18 +116,19 @@ func CORSMiddleware() gin.HandlerFunc {
 	}
 }
 
-// JWTAuthMiddleware 校验 Bearer Token 并将 user_id 注入 Request Context，实现多用户隔离。
-// 当 enabled=false 时关闭强制校验：依次优先使用有效 Bearer Token > X-User-ID > defaultUserID，免传任何鉴权头。
+// JWTAuthMiddleware 校验 Bearer Token 并将 user_id 与 role 注入 Request Context，实现多用户隔离与 RBAC 鉴权。
+// 当 enabled=false 时关闭强制校验：依次优先使用有效 Bearer Token > X-User-ID > defaultUserID（默认赋予 admin 角色便于本地调试）。
 func JWTAuthMiddleware(jwtMgr *auth.JWTManager, enabled bool, defaultUserID string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		raw := strings.TrimSpace(c.GetHeader(headerAuthorization))
 
 		if !enabled {
-			var uid string
+			var uid, role string
 			if strings.HasPrefix(raw, bearerPrefix) && jwtMgr != nil {
 				tokenStr := strings.TrimSpace(strings.TrimPrefix(raw, bearerPrefix))
 				if claims, err := jwtMgr.ParseToken(tokenStr); err == nil {
 					uid = claims.UserID
+					role = claims.Role
 				}
 			}
 			if uid == "" {
@@ -131,9 +137,18 @@ func JWTAuthMiddleware(jwtMgr *auth.JWTManager, enabled bool, defaultUserID stri
 			if uid == "" {
 				uid = strings.TrimSpace(defaultUserID)
 			}
-			if uid != "" {
-				c.Request = c.Request.WithContext(logger.WithUserID(c.Request.Context(), uid))
+			if role == "" {
+				role = strings.TrimSpace(c.GetHeader(headerUserRole))
 			}
+			if role == "" {
+				role = model.UserRoleAdmin
+			}
+			ctx := c.Request.Context()
+			if uid != "" {
+				ctx = logger.WithUserID(ctx, uid)
+			}
+			ctx = logger.WithUserRole(ctx, role)
+			c.Request = c.Request.WithContext(ctx)
 			c.Next()
 			return
 		}
@@ -159,7 +174,68 @@ func JWTAuthMiddleware(jwtMgr *auth.JWTManager, enabled bool, defaultUserID stri
 		}
 
 		ctx := logger.WithUserID(c.Request.Context(), claims.UserID)
+		ctx = logger.WithUserRole(ctx, claims.Role)
 		c.Request = c.Request.WithContext(ctx)
 		c.Next()
 	}
+}
+
+// RequireAdminMiddleware 校验当前请求必须具备管理员角色（role == "admin"），否则返回 403 Forbidden。
+func RequireAdminMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if !strings.EqualFold(logger.UserRoleFromContext(c.Request.Context()), model.UserRoleAdmin) {
+			response.Forbidden(c, "admin role required")
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
+}
+
+// RateLimitMiddleware 基于 Redis 按 user_id（无登录态时退化为客户端 IP）执行分钟级限流。
+func RateLimitMiddleware(limiter *ratelimit.Limiter, scope string, limit int) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if limiter == nil || limit <= 0 {
+			c.Next()
+			return
+		}
+		subject := rateLimitSubject(c)
+		dec := limiter.AllowPerMinute(c.Request.Context(), scope, subject, limit)
+		c.Writer.Header().Set("X-RateLimit-Limit", strconv.Itoa(dec.Limit))
+		c.Writer.Header().Set("X-RateLimit-Remaining", strconv.Itoa(dec.Remaining))
+		if !dec.Allowed {
+			c.Writer.Header().Set("Retry-After", strconv.Itoa(int(dec.RetryAfter.Seconds())))
+			response.TooManyRequests(c, fmt.Sprintf("请求过于频繁（每分钟上限 %d 次），请稍后再试", dec.Limit))
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
+}
+
+// DailyQuotaMiddleware 基于 Redis 按 user_id（无登录态时退化为客户端 IP）执行单日配额控制。
+func DailyQuotaMiddleware(limiter *ratelimit.Limiter, scope string, limit int) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if limiter == nil || limit <= 0 {
+			c.Next()
+			return
+		}
+		subject := rateLimitSubject(c)
+		dec := limiter.AllowDaily(c.Request.Context(), scope, subject, limit)
+		c.Writer.Header().Set("X-DailyQuota-Limit", strconv.Itoa(dec.Limit))
+		c.Writer.Header().Set("X-DailyQuota-Remaining", strconv.Itoa(dec.Remaining))
+		if !dec.Allowed {
+			response.TooManyRequests(c, fmt.Sprintf("今日额度已达上限（每日 %d 次），请明天再试", dec.Limit))
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
+}
+
+func rateLimitSubject(c *gin.Context) string {
+	if uid := strings.TrimSpace(logger.UserIDFromContext(c.Request.Context())); uid != "" {
+		return "u:" + uid
+	}
+	return "ip:" + strings.TrimSpace(c.ClientIP())
 }

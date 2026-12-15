@@ -5,9 +5,11 @@ import (
 	"time"
 
 	"assistant_ai/internal/ai/prompt"
+	"assistant_ai/internal/config"
 	"assistant_ai/internal/handler"
 	"assistant_ai/internal/pkg/auth"
 	"assistant_ai/internal/pkg/database"
+	"assistant_ai/internal/pkg/ratelimit"
 	"assistant_ai/internal/pkg/response"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -16,17 +18,22 @@ import (
 
 // Dependencies 路由层所需的基础设施与处理器依赖。
 type Dependencies struct {
-	Logger         *zap.Logger
-	DB             *gorm.DB
-	JWTManager     *auth.JWTManager
-	AuthDisabled   bool   // 默认 false（开启鉴权）；对应配置 auth.enabled=false
-	DefaultUserID  string // AuthDisabled=true 且未传 Token/X-User-ID 时的默认调试用户 ID
-	PromptRegistry *prompt.Registry
-	AuthHandler    *handler.AuthHandler
-	ChatHandler    *handler.ChatHandler
-	GuideHandler   *handler.GuideHandler
-	FileHandler    *handler.FileHandler
-	Debug          bool
+	Logger           *zap.Logger
+	DB               *gorm.DB
+	RedisPinger      func(context.Context) error
+	MCPPinger        func(context.Context) error
+	RateLimiter      *ratelimit.Limiter
+	RateLimitConfig  config.RateLimitConfig
+	JWTManager       *auth.JWTManager
+	AuthDisabled     bool   // 默认 false（开启鉴权）；对应配置 auth.enabled=false
+	DefaultUserID    string // AuthDisabled=true 且未传 Token/X-User-ID 时的默认调试用户 ID
+	PromptRegistry   *prompt.Registry
+	AuthHandler      *handler.AuthHandler
+	ChatHandler      *handler.ChatHandler
+	GuideHandler     *handler.GuideHandler
+	FileHandler      *handler.FileHandler
+	KnowledgeHandler *handler.KnowledgeHandler
+	Debug            bool
 }
 
 // New 创建并配置 Gin 引擎（不使用 gin.Default，统一使用 Zap 中间件）。
@@ -43,7 +50,7 @@ func New(deps Dependencies) *gin.Engine {
 		CORSMiddleware(),
 	)
 
-	// 基础健康检查（公开）
+	// 基础健康检查（公开）：检测 PostgreSQL / Redis / MCP Server 实时状态
 	engine.GET("/healthz", func(c *gin.Context) {
 		dbStatus := "not_configured"
 		if deps.DB != nil {
@@ -56,6 +63,28 @@ func New(deps Dependencies) *gin.Engine {
 			}
 		}
 
+		redisStatus := "not_configured"
+		if deps.RedisPinger != nil {
+			ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+			defer cancel()
+			if err := deps.RedisPinger(ctx); err != nil {
+				redisStatus = "unhealthy"
+			} else {
+				redisStatus = "ok"
+			}
+		}
+
+		mcpStatus := "not_configured"
+		if deps.MCPPinger != nil {
+			ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+			defer cancel()
+			if err := deps.MCPPinger(ctx); err != nil {
+				mcpStatus = "unhealthy"
+			} else {
+				mcpStatus = "ok"
+			}
+		}
+
 		promptCount := 0
 		if deps.PromptRegistry != nil {
 			promptCount = len(deps.PromptRegistry.List())
@@ -64,6 +93,8 @@ func New(deps Dependencies) *gin.Engine {
 		response.OK(c, gin.H{
 			"status":       "ok",
 			"database":     dbStatus,
+			"redis":        redisStatus,
+			"mcp":          mcpStatus,
 			"prompt_count": promptCount,
 		})
 	})
@@ -84,6 +115,10 @@ func New(deps Dependencies) *gin.Engine {
 	if fileHandler == nil {
 		fileHandler = handler.NewFileHandler(nil, deps.Logger)
 	}
+	knowledgeHandler := deps.KnowledgeHandler
+	if knowledgeHandler == nil {
+		knowledgeHandler = handler.NewKnowledgeHandler(nil, deps.Logger)
+	}
 
 	v1 := engine.Group("/api/v1")
 	{
@@ -102,24 +137,44 @@ func New(deps Dependencies) *gin.Engine {
 			authGroup.POST("/login", authHandler.Login)
 		}
 
-		// 受 JWT 保护的多用户隔离接口（可通过 auth.enabled 开关控制）
+		// 受 JWT 保护的多用户隔离接口（可通过 auth.enabled 开关控制），附加基于 Redis 的限流与配额保护
 		protected := v1.Group("")
 		protected.Use(JWTAuthMiddleware(deps.JWTManager, !deps.AuthDisabled, deps.DefaultUserID))
+
+		var activeLimiter *ratelimit.Limiter
+		if deps.RateLimitConfig.Enabled && deps.RateLimiter != nil {
+			activeLimiter = deps.RateLimiter
+			protected.Use(RateLimitMiddleware(activeLimiter, "global", deps.RateLimitConfig.RequestsPerMinute))
+		}
+		aiLimitMW := RateLimitMiddleware(activeLimiter, "ai", deps.RateLimitConfig.AIRequestsPerMinute)
+		aiDailyMW := DailyQuotaMiddleware(activeLimiter, "ai", deps.RateLimitConfig.DailyAIQuota)
+		uploadDailyMW := DailyQuotaMiddleware(activeLimiter, "upload", deps.RateLimitConfig.DailyUploadQuota)
+
 		{
 			protected.GET("/auth/me", authHandler.Me)
 
 			// 文件上传与多用户隔离预览（支持局内截图上传）
 			files := protected.Group("/files")
 			{
-				files.POST("/upload", fileHandler.Upload)
+				files.POST("/upload", uploadDailyMW, fileHandler.Upload)
 				files.GET("/:id", fileHandler.Get)
 			}
 
-			// 攻略生成与海克斯决策（支持可选 conversation_id 落库及截图识别）
+			// RAG 知识库文档管理、混合检索与版本同步（公共知识导入与版本同步仅管理员可操作）
+			knowledge := protected.Group("/knowledge")
+			{
+				knowledge.POST("/documents", knowledgeHandler.IngestDocument)
+				knowledge.GET("/documents", knowledgeHandler.ListDocuments)
+				knowledge.DELETE("/documents/:id", knowledgeHandler.DeleteDocument)
+				knowledge.POST("/search", knowledgeHandler.Search)
+				knowledge.POST("/sync-patch", RequireAdminMiddleware(), knowledgeHandler.SyncPatch)
+			}
+
+			// 攻略生成与海克斯决策（支持可选 conversation_id 落库、截图识别及动态 MCP 联动）
 			guides := protected.Group("/guides")
 			{
-				guides.POST("/champion", guideHandler.GenerateChampionGuide)
-				guides.POST("/augment-pick", guideHandler.PickAugment)
+				guides.POST("/champion", aiLimitMW, aiDailyMW, guideHandler.GenerateChampionGuide)
+				guides.POST("/augment-pick", aiLimitMW, aiDailyMW, guideHandler.PickAugment)
 			}
 
 			// 多轮对话与会话管理（按 user_id 强隔离）
@@ -130,7 +185,7 @@ func New(deps Dependencies) *gin.Engine {
 				conversations.PATCH("/:id", chatHandler.RenameConversation)
 				conversations.DELETE("/:id", chatHandler.DeleteConversation)
 				conversations.GET("/:id/messages", chatHandler.ListMessages)
-				conversations.POST("/:id/messages", chatHandler.SendMessage)
+				conversations.POST("/:id/messages", aiLimitMW, aiDailyMW, chatHandler.SendMessage)
 			}
 		}
 	}

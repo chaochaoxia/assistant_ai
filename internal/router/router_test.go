@@ -1,13 +1,19 @@
 package router
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"assistant_ai/internal/ai/prompt"
+	"assistant_ai/internal/config"
+	"assistant_ai/internal/pkg/ratelimit"
 	"assistant_ai/internal/pkg/response"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -25,11 +31,13 @@ func TestHealthzAndPromptsEndpoint(t *testing.T) {
 
 	r := New(Dependencies{
 		Logger:         zap.NewNop(),
+		RedisPinger:    func(context.Context) error { return nil },
+		MCPPinger:      func(context.Context) error { return errors.New("mcp down") },
 		PromptRegistry: reg,
 		Debug:          false,
 	})
 
-	// 1. 测试 /healthz 与 X-Request-ID 透传
+	// 1. 测试 /healthz 与 X-Request-ID 透传（包含 redis 与 mcp 状态）
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	req.Header.Set("X-Request-ID", "test-req-001")
@@ -40,6 +48,9 @@ func TestHealthzAndPromptsEndpoint(t *testing.T) {
 	}
 	if got := w.Header().Get("X-Request-ID"); got != "test-req-001" {
 		t.Errorf("X-Request-ID header = %q, want %q", got, "test-req-001")
+	}
+	if !strings.Contains(w.Body.String(), `"redis":"ok"`) || !strings.Contains(w.Body.String(), `"mcp":"unhealthy"`) {
+		t.Errorf("expected redis=ok and mcp=unhealthy in /healthz, got: %s", w.Body.String())
 	}
 
 	var body response.Body
@@ -118,6 +129,48 @@ func TestSSEWriter(t *testing.T) {
 	for _, want := range []string{"event: delta", `data: {"content":"卡莎"}`, `data: {"content":"T1"}`, "event: done", `data: {"tokens":42}`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("SSE output missing %q, got:\n%s", want, out)
+		}
+	}
+}
+
+type stubCounterStore struct {
+	mu     sync.Mutex
+	counts map[string]int64
+}
+
+func (s *stubCounterStore) IncrWithTTL(_ context.Context, key string, _ time.Duration) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.counts == nil {
+		s.counts = make(map[string]int64)
+	}
+	s.counts[key]++
+	return s.counts[key], nil
+}
+
+func TestRateLimitMiddlewareBlocksExcessRequests(t *testing.T) {
+	limiter := ratelimit.NewLimiter(&stubCounterStore{}, zap.NewNop())
+	r := New(Dependencies{
+		Logger:        zap.NewNop(),
+		AuthDisabled:  true,
+		DefaultUserID: "u-rl-1",
+		RateLimiter:   limiter,
+		RateLimitConfig: config.RateLimitConfig{
+			Enabled:           true,
+			RequestsPerMinute: 2,
+		},
+		Debug: false,
+	})
+
+	for i := 1; i <= 3; i++ {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/knowledge/documents", nil)
+		r.ServeHTTP(w, req)
+		if i <= 2 && w.Code == http.StatusTooManyRequests {
+			t.Fatalf("request %d should not be rate limited", i)
+		}
+		if i == 3 && w.Code != http.StatusTooManyRequests {
+			t.Fatalf("request 3 should return 429, got %d: %s", w.Code, w.Body.String())
 		}
 	}
 }
