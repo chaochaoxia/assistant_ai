@@ -18,6 +18,13 @@ auth:
   jwt_secret: ""        # 通过环境变量 AUTH_JWT_SECRET 注入（生产环境必填）
   token_expire: 168h    # JWT 有效期，默认 7 天
 
+rate_limit:
+  enabled: true               # 是否开启基于 Redis 的接口限流与每日配额（Redis 不可用时优雅降级放行）
+  requests_per_minute: 60     # 单用户/IP 每分钟常规接口最大请求数
+  ai_requests_per_minute: 20  # 单用户每分钟 AI 推理接口最大请求数（攻略/三选一/多轮消息）
+  daily_ai_quota: 200         # 单用户每日 AI 推理最大次数（0 表示不限制）
+  daily_upload_quota: 50      # 单用户每日图片上传最大次数（0 表示不限制）
+
 database:
   host: localhost
   port: 5432
@@ -29,6 +36,24 @@ database:
   max_idle_conns: 10
   max_open_conns: 50
   conn_max_lifetime: 1h
+
+redis:
+  addr: 127.0.0.1:6379
+  password: ""          # 通过环境变量 REDIS_PASSWORD 注入（本地 Docker 默认无密码）
+  db: 0
+  dial_timeout: 5s
+  read_timeout: 3s
+  write_timeout: 3s
+
+mcp:
+  arammayhem:
+    enabled: true
+    addr: 127.0.0.1:8081
+    endpoint: http://127.0.0.1:8081/mcp
+    base_url: https://arammayhem.com
+    patch_ttl: 30m      # 检测线上 patch 版本号缓存 TTL
+    data_ttl: 12h       # 按 patch 分区的索引/组合/英雄出装缓存 TTL
+    timeout: 20s
 
 log:
   level: info           # debug | info | warn | error
@@ -72,5 +97,10 @@ ai:
     base_url: https://ark.cn-beijing.volces.com/api/v3
     api_key: ""         # 通过环境变量 AI_EMBEDDING_API_KEY 注入
     model: doubao-embedding-vision-251215
-    dimensions: 1024
+    dimensions: 2048
     timeout: 30s
+  rag:
+    enabled: true       # 是否在攻略/三选一/多轮对话中自动检索知识库并注入 reference_data
+    top_k: 4            # 每次检索返回最相关的知识块数
+    min_score: 0.35     # 最低相似度阈值（余弦相似度 0~1）
+    max_chunk_chars: 800 # 单块最大字符数（超出时自动按段落二次切分）

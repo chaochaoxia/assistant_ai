@@ -19,13 +19,47 @@ const (
 
 // Config 为应用全局配置根结构。
 type Config struct {
-	App      AppConfig      `mapstructure:"app"`
-	Server   ServerConfig   `mapstructure:"server"`
-	Auth     AuthConfig     `mapstructure:"auth"`
-	Database DatabaseConfig `mapstructure:"database"`
-	Log      LogConfig      `mapstructure:"log"`
-	Storage  StorageConfig  `mapstructure:"storage"`
-	AI       AIConfig       `mapstructure:"ai"`
+	App       AppConfig       `mapstructure:"app"`
+	Server    ServerConfig    `mapstructure:"server"`
+	Auth      AuthConfig      `mapstructure:"auth"`
+	RateLimit RateLimitConfig `mapstructure:"rate_limit"`
+	Database  DatabaseConfig  `mapstructure:"database"`
+	Redis     RedisConfig     `mapstructure:"redis"`
+	MCP       MCPConfig       `mapstructure:"mcp"`
+	Log       LogConfig       `mapstructure:"log"`
+	Storage   StorageConfig   `mapstructure:"storage"`
+	AI        AIConfig        `mapstructure:"ai"`
+}
+
+type RateLimitConfig struct {
+	Enabled             bool `mapstructure:"enabled"`
+	RequestsPerMinute   int  `mapstructure:"requests_per_minute"`
+	AIRequestsPerMinute int  `mapstructure:"ai_requests_per_minute"`
+	DailyAIQuota        int  `mapstructure:"daily_ai_quota"`
+	DailyUploadQuota    int  `mapstructure:"daily_upload_quota"`
+}
+
+type RedisConfig struct {
+	Addr         string        `mapstructure:"addr"`
+	Password     string        `mapstructure:"password"`
+	DB           int           `mapstructure:"db"`
+	DialTimeout  time.Duration `mapstructure:"dial_timeout"`
+	ReadTimeout  time.Duration `mapstructure:"read_timeout"`
+	WriteTimeout time.Duration `mapstructure:"write_timeout"`
+}
+
+type MCPConfig struct {
+	AramMayhem AramMayhemMCPConfig `mapstructure:"arammayhem"`
+}
+
+type AramMayhemMCPConfig struct {
+	Enabled  bool          `mapstructure:"enabled"`
+	Addr     string        `mapstructure:"addr"`
+	Endpoint string        `mapstructure:"endpoint"`
+	BaseURL  string        `mapstructure:"base_url"`
+	PatchTTL time.Duration `mapstructure:"patch_ttl"`
+	DataTTL  time.Duration `mapstructure:"data_ttl"`
+	Timeout  time.Duration `mapstructure:"timeout"`
 }
 
 type StorageConfig struct {
@@ -109,6 +143,14 @@ type AIConfig struct {
 	FastLLM    LLMConfig       `mapstructure:"fast_llm"`   // 可选：专门用于前置校验/优化的快模型；留空则复用 LLM
 	VisionLLM  LLMConfig       `mapstructure:"vision_llm"` // 可选：多模态视觉模型；留空则复用 LLM（如 qwen4-max）
 	Embedding  EmbeddingConfig `mapstructure:"embedding"`
+	RAG        RAGConfig       `mapstructure:"rag"`
+}
+
+type RAGConfig struct {
+	Enabled       bool    `mapstructure:"enabled"`
+	TopK          int     `mapstructure:"top_k"`
+	MinScore      float64 `mapstructure:"min_score"`
+	MaxChunkChars int     `mapstructure:"max_chunk_chars"`
 }
 
 type MemoryConfig struct {
@@ -297,6 +339,12 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("auth.enabled", true)
 	v.SetDefault("auth.token_expire", "168h")
 
+	v.SetDefault("rate_limit.enabled", true)
+	v.SetDefault("rate_limit.requests_per_minute", 60)
+	v.SetDefault("rate_limit.ai_requests_per_minute", 20)
+	v.SetDefault("rate_limit.daily_ai_quota", 200)
+	v.SetDefault("rate_limit.daily_upload_quota", 50)
+
 	v.SetDefault("database.host", "127.0.0.1")
 	v.SetDefault("database.port", 5432)
 	v.SetDefault("database.user", "postgres")
@@ -306,6 +354,20 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("database.max_idle_conns", 10)
 	v.SetDefault("database.max_open_conns", 50)
 	v.SetDefault("database.conn_max_lifetime", "1h")
+
+	v.SetDefault("redis.addr", "127.0.0.1:6379")
+	v.SetDefault("redis.db", 0)
+	v.SetDefault("redis.dial_timeout", "5s")
+	v.SetDefault("redis.read_timeout", "3s")
+	v.SetDefault("redis.write_timeout", "3s")
+
+	v.SetDefault("mcp.arammayhem.enabled", true)
+	v.SetDefault("mcp.arammayhem.addr", "127.0.0.1:8081")
+	v.SetDefault("mcp.arammayhem.endpoint", "http://127.0.0.1:8081/mcp")
+	v.SetDefault("mcp.arammayhem.base_url", "https://arammayhem.com")
+	v.SetDefault("mcp.arammayhem.patch_ttl", "30m")
+	v.SetDefault("mcp.arammayhem.data_ttl", "12h")
+	v.SetDefault("mcp.arammayhem.timeout", "20s")
 
 	v.SetDefault("log.level", "info")
 	v.SetDefault("log.format", "console")
@@ -335,8 +397,12 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("ai.llm.max_tokens", 8192)
 	v.SetDefault("ai.llm.enable_thinking", false)
 	v.SetDefault("ai.llm.timeout", "120s")
-	v.SetDefault("ai.embedding.dimensions", 1024)
+	v.SetDefault("ai.embedding.dimensions", 2048)
 	v.SetDefault("ai.embedding.timeout", "30s")
+	v.SetDefault("ai.rag.enabled", true)
+	v.SetDefault("ai.rag.top_k", 4)
+	v.SetDefault("ai.rag.min_score", 0.35)
+	v.SetDefault("ai.rag.max_chunk_chars", 800)
 }
 
 func bindEnvVars(v *viper.Viper) {
@@ -350,9 +416,14 @@ func bindEnvVars(v *viper.Viper) {
 		"app.debug":               "APP_DEBUG",
 		"server.host":             "SERVER_HOST",
 		"server.port":             "SERVER_PORT",
-		"auth.enabled":            "AUTH_ENABLED",
-		"auth.jwt_secret":         "AUTH_JWT_SECRET",
-		"auth.token_expire":       "AUTH_TOKEN_EXPIRE",
+		"auth.enabled":                      "AUTH_ENABLED",
+		"auth.jwt_secret":                   "AUTH_JWT_SECRET",
+		"auth.token_expire":                 "AUTH_TOKEN_EXPIRE",
+		"rate_limit.enabled":                "RATE_LIMIT_ENABLED",
+		"rate_limit.requests_per_minute":    "RATE_LIMIT_RPM",
+		"rate_limit.ai_requests_per_minute": "RATE_LIMIT_AI_RPM",
+		"rate_limit.daily_ai_quota":         "RATE_LIMIT_DAILY_AI",
+		"rate_limit.daily_upload_quota":     "RATE_LIMIT_DAILY_UPLOAD",
 		"database.host":           "DB_HOST",
 		"database.port":           "DB_PORT",
 		"database.user":           "DB_USER",
@@ -360,6 +431,11 @@ func bindEnvVars(v *viper.Viper) {
 		"database.dbname":         "DB_NAME",
 		"database.sslmode":        "DB_SSLMODE",
 		"database.timezone":       "DB_TIMEZONE",
+		"redis.addr":              "REDIS_ADDR",
+		"redis.password":          "REDIS_PASSWORD",
+		"redis.db":                "REDIS_DB",
+		"mcp.arammayhem.addr":     "MCP_ARAMMAYHEM_ADDR",
+		"mcp.arammayhem.endpoint": "MCP_ARAMMAYHEM_ENDPOINT",
 		"log.level":               "LOG_LEVEL",
 		"log.format":              "LOG_FORMAT",
 		"log.output":              "LOG_OUTPUT",
