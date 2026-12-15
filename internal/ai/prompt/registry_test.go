@@ -169,3 +169,63 @@ func TestParseJSONOutputs(t *testing.T) {
 		t.Errorf("unexpected parsed pick: %+v", pick)
 	}
 }
+
+func TestParseJSONAutoRepair(t *testing.T) {
+	// 场景1：模型在 augment_combos 后多打了一个 `}`，导致标准 json.Unmarshal 报 invalid character ',' after top-level value
+	prematureClose := `{
+		"champion_name": "时间刺客·艾克",
+		"tier": "T1",
+		"summary": "高机动爆发刺客",
+		"priority_augments": {
+			"prismatic": [{"name": "秘术冲拳", "priority": "S", "reason": "高频平A减CD",}],
+			"gold": [],
+			"silver": []
+		},
+		"augment_combos": [
+			{"combo_name": "无限E秒杀流", "augments": ["秘术冲拳"], "synergy_mechanism": "快速刷E", "recommended_items": ["巫妖之祸"]}
+		]},
+		"builds": {
+			"high_winrate": {"name": "AP爆发流", "starter_items": ["守护者之球"], "boots": "法师之靴", "core_items": ["海克斯科技火箭腰带", "巫妖之祸", "灭世者的死亡之帽"], "situational_items": []},
+			"fun_build": {"name": "半肉不死流", "required_augments": ["莫什怪兽"], "core_items": ["心之钢"], "how_to_play": "进场打三环拉扯", "risk": "伤害偏慢"}
+		},
+		"uncertain_notes": []
+	}`
+	g1, err := ParseJSON[ChampionGuideOutput](prematureClose)
+	if err != nil {
+		t.Fatalf("expected ParseJSON to auto-repair premature closing brace, got: %v", err)
+	}
+	if g1.ChampionName != "时间刺客·艾克" || g1.Builds.HighWinrate.Name != "AP爆发流" {
+		t.Errorf("unexpected repaired guide: %+v", g1)
+	}
+
+	// 场景2：模型输出两个顶层 JSON 对象并用逗号分隔 `{...}, {...}`
+	duplicateObjs := `{"champion_name":"时间刺客·艾克","tier":"T1","summary":"爆发刺客","priority_augments":{"prismatic":[],"gold":[],"silver":[]},"augment_combos":[],"builds":{"high_winrate":{"name":"AP爆发","starter_items":[],"boots":"法穿鞋","core_items":["巫妖之祸"],"situational_items":[]},"fun_build":{"name":"整活","required_augments":[],"core_items":[],"how_to_play":"","risk":""}},"uncertain_notes":[]}, {"extra":"ignored"}`
+	g2, err := ParseJSON[ChampionGuideOutput](duplicateObjs)
+	if err != nil {
+		t.Fatalf("expected ParseJSON to recover first top-level object, got: %v", err)
+	}
+	if g2.ChampionName != "时间刺客·艾克" || g2.Builds.HighWinrate.Name != "AP爆发" {
+		t.Errorf("unexpected first-object guide: %+v", g2)
+	}
+
+	// 场景3：模型将 builds 输出成数组，且 boots 输出成数组、score 输出成小数
+	arrayBuilds := `{
+		"champion_name": "时间刺客·艾克",
+		"tier": "T1",
+		"summary": "高机动AP刺客",
+		"priority_augments": {"prismatic": [], "gold": [], "silver": []},
+		"augment_combos": [],
+		"builds": [
+			{"name": "AP爆发流", "starter_items": "守护者之球", "boots": ["法师之靴", "水银之靴"], "core_items": ["海克斯科技火箭腰带", "巫妖之祸"], "situational_items": [{"condition": "多坦克", "items": "虚空之杖", "reason": "法穿"}]},
+			{"name": "半肉不死流", "required_augments": "莫什怪兽", "core_items": ["心之钢", "无终恨意"], "how_to_play": "进场打三环拉扯", "risk": "伤害慢"}
+		],
+		"uncertain_notes": []
+	}`
+	g3, err := ParseJSON[ChampionGuideOutput](arrayBuilds)
+	if err != nil {
+		t.Fatalf("expected ParseJSON to tolerate array builds and flexible fields, got: %v", err)
+	}
+	if g3.Builds.HighWinrate.Name != "AP爆发流" || g3.Builds.HighWinrate.Boots != "法师之靴 / 水银之靴" || g3.Builds.FunBuild.Name != "半肉不死流" {
+		t.Errorf("unexpected flexible parsed guide: %+v", g3.Builds)
+	}
+}

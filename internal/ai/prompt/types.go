@@ -1,8 +1,11 @@
 package prompt
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 
 	"github.com/cloudwego/eino/schema"
@@ -244,6 +247,94 @@ type ChampionBuilds struct {
 	FunBuild    FunBuild         `json:"fun_build"`
 }
 
+// UnmarshalJSON 兼容模型偶发把 builds 输出成数组（[{...高胜率...}, {...整活...}] 或 [{"high_winrate":...}, {"fun_build":...}]）的情况。
+func (b *ChampionBuilds) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+
+	type rawBuilds struct {
+		HighWinrate HighWinrateBuild `json:"high_winrate"`
+		FunBuild    FunBuild         `json:"fun_build"`
+	}
+
+	if trimmed[0] == '{' {
+		var obj rawBuilds
+		if err := json.Unmarshal(trimmed, &obj); err != nil {
+			return err
+		}
+		b.HighWinrate = obj.HighWinrate
+		b.FunBuild = obj.FunBuild
+		return nil
+	}
+
+	if trimmed[0] == '[' {
+		var elems []json.RawMessage
+		if err := json.Unmarshal(trimmed, &elems); err != nil {
+			return err
+		}
+		for _, el := range elems {
+			var probe map[string]json.RawMessage
+			if err := json.Unmarshal(el, &probe); err != nil {
+				continue
+			}
+			// 情况 A：数组元素是包装对象 {"high_winrate": {...}} 或 {"fun_build": {...}}
+			if hwRaw, ok := probe["high_winrate"]; ok {
+				var hw HighWinrateBuild
+				if json.Unmarshal(hwRaw, &hw) == nil {
+					b.HighWinrate = hw
+				}
+			}
+			if fbRaw, ok := probe["fun_build"]; ok {
+				var fb FunBuild
+				if json.Unmarshal(fbRaw, &fb) == nil {
+					b.FunBuild = fb
+				}
+			}
+			if _, ok1 := probe["high_winrate"]; ok1 {
+				continue
+			}
+			if _, ok2 := probe["fun_build"]; ok2 {
+				continue
+			}
+
+			// 情况 B：数组元素直接是两套出装对象（按特征字段或顺序归位到 high_winrate / fun_build）
+			isFun := false
+			if _, hasHow := probe["how_to_play"]; hasHow {
+				isFun = true
+			}
+			if _, hasReq := probe["required_augments"]; hasReq {
+				isFun = true
+			}
+			if _, hasRisk := probe["risk"]; hasRisk {
+				isFun = true
+			}
+			if typeRaw, ok := probe["type"]; ok {
+				lt := strings.ToLower(string(typeRaw))
+				if strings.Contains(lt, "fun") || strings.Contains(lt, "整活") || strings.Contains(lt, "娱乐") {
+					isFun = true
+				}
+			}
+
+			if isFun || (b.HighWinrate.Name != "" && b.FunBuild.Name == "") {
+				var fb FunBuild
+				if json.Unmarshal(el, &fb) == nil {
+					b.FunBuild = fb
+				}
+			} else {
+				var hw HighWinrateBuild
+				if json.Unmarshal(el, &hw) == nil {
+					b.HighWinrate = hw
+				}
+			}
+		}
+		return nil
+	}
+
+	return fmt.Errorf("unexpected json token for builds")
+}
+
 type HighWinrateBuild struct {
 	Name             string            `json:"name"`
 	StarterItems     []string          `json:"starter_items"`
@@ -252,10 +343,45 @@ type HighWinrateBuild struct {
 	SituationalItems []SituationalItem `json:"situational_items"`
 }
 
+// UnmarshalJSON 兼容模型把 boots 输出为数组或把 starter_items / core_items 输出为单个字符串的情况。
+func (h *HighWinrateBuild) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Name             string            `json:"name"`
+		StarterItems     json.RawMessage   `json:"starter_items"`
+		Boots            json.RawMessage   `json:"boots"`
+		CoreItems        json.RawMessage   `json:"core_items"`
+		SituationalItems []SituationalItem `json:"situational_items"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	h.Name = raw.Name
+	h.StarterItems = unmarshalStringOrSlice(raw.StarterItems)
+	h.Boots = strings.Join(unmarshalStringOrSlice(raw.Boots), " / ")
+	h.CoreItems = unmarshalStringOrSlice(raw.CoreItems)
+	h.SituationalItems = raw.SituationalItems
+	return nil
+}
+
 type SituationalItem struct {
 	Condition string   `json:"condition"`
 	Items     []string `json:"items"`
 	Reason    string   `json:"reason"`
+}
+
+func (s *SituationalItem) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Condition string          `json:"condition"`
+		Items     json.RawMessage `json:"items"`
+		Reason    string          `json:"reason"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	s.Condition = raw.Condition
+	s.Items = unmarshalStringOrSlice(raw.Items)
+	s.Reason = raw.Reason
+	return nil
 }
 
 type FunBuild struct {
@@ -264,6 +390,25 @@ type FunBuild struct {
 	CoreItems        []string `json:"core_items"`
 	HowToPlay        string   `json:"how_to_play"`
 	Risk             string   `json:"risk"`
+}
+
+func (f *FunBuild) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Name             string          `json:"name"`
+		RequiredAugments json.RawMessage `json:"required_augments"`
+		CoreItems        json.RawMessage `json:"core_items"`
+		HowToPlay        string          `json:"how_to_play"`
+		Risk             string          `json:"risk"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	f.Name = raw.Name
+	f.RequiredAugments = unmarshalStringOrSlice(raw.RequiredAugments)
+	f.CoreItems = unmarshalStringOrSlice(raw.CoreItems)
+	f.HowToPlay = raw.HowToPlay
+	f.Risk = raw.Risk
+	return nil
 }
 
 // AugmentPickOutput 对应 augment_pick 模板的结构化 JSON 输出。
@@ -289,19 +434,97 @@ type AugmentOptionReview struct {
 	Reason  string `json:"reason"`
 }
 
+// UnmarshalJSON 兼容模型输出浮点分数（如 9.5）或字符串分数（如 "9"）。
+func (a *AugmentOptionReview) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Name    string          `json:"name"`
+		Score   json.RawMessage `json:"score"`
+		Verdict string          `json:"verdict"`
+		Reason  string          `json:"reason"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	a.Name = raw.Name
+	a.Score = unmarshalFlexibleInt(raw.Score)
+	a.Verdict = raw.Verdict
+	a.Reason = raw.Reason
+	return nil
+}
+
+func unmarshalStringOrSlice(raw json.RawMessage) []string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if trimmed[0] == '[' {
+		var list []string
+		if json.Unmarshal(trimmed, &list) == nil {
+			return list
+		}
+	}
+	var single string
+	if json.Unmarshal(trimmed, &single) == nil && strings.TrimSpace(single) != "" {
+		return []string{strings.TrimSpace(single)}
+	}
+	return nil
+}
+
+func unmarshalFlexibleInt(raw json.RawMessage) int {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return 0
+	}
+	var iv int
+	if json.Unmarshal(trimmed, &iv) == nil {
+		return iv
+	}
+	var fv float64
+	if json.Unmarshal(trimmed, &fv) == nil {
+		return int(math.Round(fv))
+	}
+	var sv string
+	if json.Unmarshal(trimmed, &sv) == nil {
+		sv = strings.TrimSpace(sv)
+		if f, err := strconv.ParseFloat(sv, 64); err == nil {
+			return int(math.Round(f))
+		}
+	}
+	return 0
+}
+
 type NextItemSuggestion struct {
 	Item   string `json:"item"`
 	Reason string `json:"reason"`
 }
 
-// ParseJSON 将模型返回的文本安全解析为强类型结构，兼容模型偶发包裹的 ```json 代码块。
+// ParseJSON 将模型返回的文本安全解析为强类型结构：
+// 1. 兼容 ```json 代码块与前后多余文字；
+// 2. 自动修复大模型长 JSON 输出偶发的语法瑕疵（如提前多打了一个 `}` 导致 `invalid character ',' after top-level value`、尾逗号、重复输出两个对象、字符串内未转义换行等）。
 func ParseJSON[T any](raw string) (*T, error) {
 	cleaned := extractJSONPayload(raw)
 	var out T
-	if err := json.Unmarshal([]byte(cleaned), &out); err != nil {
-		return nil, fmt.Errorf("parse model json output failed: %w", err)
+	firstErr := json.Unmarshal([]byte(cleaned), &out)
+	if firstErr == nil {
+		return &out, nil
 	}
-	return &out, nil
+
+	// 二次修复：处理尾逗号、字符串内裸换行、根对象提前闭合（`}, "next_key":`）等常见模型 JSON 笔误
+	repaired := repairModelJSON(cleaned)
+	var outRepaired T
+	if err := json.Unmarshal([]byte(repaired), &outRepaired); err == nil {
+		return &outRepaired, nil
+	}
+
+	// 兜底：若模型在合法主 JSON 对象后面又拼了一个 `, {...}`，提取并解析首个完整顶层对象
+	if firstObj, ok := extractFirstTopLevelObject(repaired); ok {
+		var outFirst T
+		if err := json.Unmarshal([]byte(firstObj), &outFirst); err == nil {
+			return &outFirst, nil
+		}
+	}
+
+	return nil, fmt.Errorf("parse model json output failed: %w", firstErr)
 }
 
 func extractJSONPayload(raw string) string {
@@ -321,4 +544,169 @@ func extractJSONPayload(raw string) string {
 		return s[start : end+1]
 	}
 	return s
+}
+
+// repairModelJSON 对模型输出的近似合法 JSON 做无损语法修复。
+func repairModelJSON(s string) string {
+	// 1. 先修复字符串字面量内的裸换行符，同时跟踪花括号/中括号层级并去掉导致根对象提前闭合的多余 `}`
+	var buf strings.Builder
+	buf.Grow(len(s) + 16)
+
+	inString := false
+	escaped := false
+	depth := 0
+
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if inString {
+			if escaped {
+				buf.WriteByte(ch)
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				buf.WriteByte(ch)
+				escaped = true
+				continue
+			}
+			if ch == '"' {
+				inString = false
+				buf.WriteByte(ch)
+				continue
+			}
+			if ch == '\n' {
+				buf.WriteString(`\n`)
+				continue
+			}
+			if ch == '\r' {
+				continue
+			}
+			buf.WriteByte(ch)
+			continue
+		}
+
+		switch ch {
+		case '"':
+			inString = true
+			buf.WriteByte(ch)
+		case '{':
+			depth++
+			buf.WriteByte(ch)
+		case '}':
+			if depth == 1 && nextNonSpaceStartsSiblingKey(s, i+1) {
+				// 模型在根对象尚未结束前多打了一个 `}`（紧接着出现 `, "xxx":`），丢弃该多余闭合括号
+				continue
+			}
+			if depth > 0 {
+				depth--
+				buf.WriteByte(ch)
+			}
+			// depth == 0 时的多余尾随 `}` 直接丢弃
+		default:
+			buf.WriteByte(ch)
+		}
+	}
+
+	// 若修复后末尾缺少闭合 `}`，补齐
+	for depth > 0 {
+		buf.WriteByte('}')
+		depth--
+	}
+
+	// 2. 移除对象或数组末尾多余的尾逗号（`, }` / `, ]`）
+	return stripTrailingCommas(buf.String())
+}
+
+// nextNonSpaceStartsSiblingKey 检查位置 pos 之后的非空白字符是否为 `,` 且紧跟 `"key"`，用于识别根对象被提前闭合。
+func nextNonSpaceStartsSiblingKey(s string, pos int) bool {
+	j := pos
+	for j < len(s) && isJSONSpace(s[j]) {
+		j++
+	}
+	if j >= len(s) || s[j] != ',' {
+		return false
+	}
+	j++
+	for j < len(s) && isJSONSpace(s[j]) {
+		j++
+	}
+	return j < len(s) && s[j] == '"'
+}
+
+func stripTrailingCommas(s string) string {
+	var buf strings.Builder
+	buf.Grow(len(s))
+	inString := false
+	escaped := false
+
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if inString {
+			buf.WriteByte(ch)
+			if escaped {
+				escaped = false
+			} else if ch == '\\' {
+				escaped = true
+			} else if ch == '"' {
+				inString = false
+			}
+			continue
+		}
+		if ch == '"' {
+			inString = true
+			buf.WriteByte(ch)
+			continue
+		}
+		if ch == ',' {
+			j := i + 1
+			for j < len(s) && isJSONSpace(s[j]) {
+				j++
+			}
+			if j < len(s) && (s[j] == '}' || s[j] == ']') {
+				continue
+			}
+		}
+		buf.WriteByte(ch)
+	}
+	return buf.String()
+}
+
+// extractFirstTopLevelObject 提取字符串中第一个花括号配平的完整顶层 JSON 对象（应对 `{...}, {...}` 场景）。
+func extractFirstTopLevelObject(s string) (string, bool) {
+	start := strings.IndexByte(s, '{')
+	if start == -1 {
+		return "", false
+	}
+	inString := false
+	escaped := false
+	depth := 0
+	for i := start; i < len(s); i++ {
+		ch := s[i]
+		if inString {
+			if escaped {
+				escaped = false
+			} else if ch == '\\' {
+				escaped = true
+			} else if ch == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch ch {
+		case '"':
+			inString = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return s[start : i+1], true
+			}
+		}
+	}
+	return "", false
+}
+
+func isJSONSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }

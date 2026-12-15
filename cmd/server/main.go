@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"assistant_ai/internal/ai/agent"
 	"assistant_ai/internal/ai/guard"
@@ -19,6 +20,7 @@ import (
 	aiTool "assistant_ai/internal/ai/tool"
 	"assistant_ai/internal/config"
 	"assistant_ai/internal/handler"
+	"assistant_ai/internal/mcpserver/arammayhem"
 	"assistant_ai/internal/model"
 	"assistant_ai/internal/pkg/auth"
 	"assistant_ai/internal/pkg/cache"
@@ -171,7 +173,11 @@ func main() {
 		if err != nil {
 			log.Fatal("init eino chat model failed", zap.Error(err))
 		}
-		guideModel, err = llm.NewChatModel(context.Background(), cfg.AI.LLM, llm.WithJSONObjectFormat())
+		guideLLMCfg := cfg.AI.LLM
+		if guideLLMCfg.Temperature > 0.35 || guideLLMCfg.Temperature == 0 {
+			guideLLMCfg.Temperature = 0.35
+		}
+		guideModel, err = llm.NewChatModel(context.Background(), guideLLMCfg, llm.WithJSONObjectFormat())
 		if err != nil {
 			log.Fatal("init eino guide json model failed", zap.Error(err))
 		}
@@ -185,7 +191,11 @@ func main() {
 			if err != nil {
 				log.Fatal("init eino vision model failed", zap.Error(err))
 			}
-			visionJSONModel, err = llm.NewChatModel(context.Background(), visionCfg, llm.WithJSONObjectFormat())
+			visionJSONCfg := visionCfg
+			if visionJSONCfg.Temperature > 0.35 || visionJSONCfg.Temperature == 0 {
+				visionJSONCfg.Temperature = 0.35
+			}
+			visionJSONModel, err = llm.NewChatModel(context.Background(), visionJSONCfg, llm.WithJSONObjectFormat())
 			if err != nil {
 				log.Fatal("init eino vision json model failed", zap.Error(err))
 			}
@@ -354,13 +364,34 @@ func main() {
 		}
 	}
 
-	// 7. 组装文件存储与业务服务
+	// 7. 组装文件存储、游戏图标字典与业务服务
 	var (
 		authSvc  *service.AuthService
 		fileSvc  *service.FileService
 		chatSvc  *service.ChatService
 		guideSvc *service.GuideService
 	)
+	aramAssetClient := arammayhem.NewClient(
+		cfg.MCP.AramMayhem.BaseURL,
+		redisCache,
+		dict,
+		cfg.MCP.AramMayhem.PatchTTL,
+		cfg.MCP.AramMayhem.DataTTL,
+		cfg.MCP.AramMayhem.Timeout,
+		log,
+	)
+	assetSvc := service.NewAssetService(aramAssetClient, cfg.MCP.AramMayhem.BaseURL, dict)
+	// 启动时异步预热全量 173 位英雄图标字典，同步扩充 InputGuard 与 QueryOptimizer 的英雄白名单
+	go func() {
+		warmCtx, warmCancel := context.WithTimeout(watcherCtx, 10*time.Second)
+		defer warmCancel()
+		if cat, warmErr := assetSvc.GetCatalog(warmCtx); warmErr == nil && cat != nil {
+			log.Info("asset catalog warmed and champion whitelist synced",
+				zap.String("patch", cat.Patch),
+				zap.Int("champions", len(cat.Champions)),
+			)
+		}
+	}()
 	if attRepo != nil {
 		localStore, err := storage.NewLocalStorage(cfg.Storage.LocalDir)
 		if err != nil {
@@ -372,7 +403,11 @@ func main() {
 			cfg.Storage.MaxFileSizeBytes(),
 			cfg.Storage.MaxImagesPerRequest,
 		)
-		log.Info("local file storage initialized", zap.String("dir", cfg.Storage.LocalDir))
+		fileSvc.StartCleanupWorker(watcherCtx, cfg.Storage.RetentionDays, cfg.Storage.CleanupInterval, log)
+		log.Info("local file storage initialized",
+			zap.String("dir", cfg.Storage.LocalDir),
+			zap.Int("retention_days", cfg.Storage.RetentionDays),
+		)
 	}
 	if userRepo != nil {
 		authSvc = service.NewAuthService(userRepo, jwtMgr)
@@ -454,6 +489,7 @@ func main() {
 		GuideHandler:     handler.NewGuideHandler(guideSvc, log),
 		FileHandler:      handler.NewFileHandler(fileSvc, log),
 		KnowledgeHandler: handler.NewKnowledgeHandler(knowledgeSvc, log),
+		AssetHandler:     handler.NewAssetHandler(assetSvc, log),
 		Debug:            cfg.App.Debug,
 	})
 

@@ -251,6 +251,7 @@ func (h *GuideHandler) writeStructuredStream(
 			zap.String("finish_reason", finishReason),
 			zap.Int("content_len", len(raw)),
 			zap.String("raw_preview", previewRaw(raw, 200)),
+			zap.String("raw_tail", tailRaw(raw, 300)),
 		)
 		errMsg := "model output is not valid structured json: " + err.Error()
 		if finishReason == "length" {
@@ -288,4 +289,13 @@ func previewRaw(s string, maxRunes int) string {
 		return s
 	}
 	return string(runes[:maxRunes]) + "..."
+}
+
+func tailRaw(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return "..." + string(runes[len(runes)-maxRunes:])
 }

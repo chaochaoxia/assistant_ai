@@ -105,6 +105,7 @@ messages:
       }
 
       【数量与精简要求】
+      - builds 必须是包含 high_winrate 和 fun_build 两个键的 JSON 对象（{}），严禁写成数组（[]）；boots 必须是单个字符串。
       - priority_augments 的 prismatic / gold / silver 各给 3~4 个（S 级排前面，A 级排后面）。
       - augment_combos 给 2~3 套最有实战价值的联动组合，重点讲清楚“怎么联动”。
       - builds.high_winrate.situational_items 给 2~3 条不同敌方阵容的针对装备。
