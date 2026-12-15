@@ -11,6 +11,7 @@ import (
 	"assistant_ai/internal/ai/guard"
 	"assistant_ai/internal/ai/memory"
 	"assistant_ai/internal/ai/prompt"
+	"assistant_ai/internal/ai/rag"
 	"assistant_ai/internal/ai/rewriter"
 	"assistant_ai/internal/model"
 	"assistant_ai/internal/pkg/logger"
@@ -52,11 +53,27 @@ func WithGuideMultimodal(visionModel einoModel.BaseChatModel, files *FileService
 	}
 }
 
-// GuideService 负责串联前置拦截器、Eino Prompt 模板与 ChatModel，对外提供攻略与海克斯决策能力。
+// WithGuideRAG 挂载 RAG 检索器，自动检索知识库并注入 reference_data。
+func WithGuideRAG(retriever *rag.Retriever) GuideOption {
+	return func(s *GuideService) {
+		s.rag = retriever
+	}
+}
+
+// WithGuideDynamicSync 挂载动态版本知识同步器（首次查某英雄自动调 MCP 获取实时攻略并异步反哺 RAG，同版本二次查询零 MCP 耗时）。
+func WithGuideDynamicSync(syncer *rag.DynamicSyncer) GuideOption {
+	return func(s *GuideService) {
+		s.syncer = syncer
+	}
+}
+
+// GuideService 负责串联前置拦截器、动态 MCP 反哺、RAG 检索、Eino Prompt 模板与 ChatModel，对外提供攻略与海克斯决策能力。
 type GuideService struct {
 	chatModel   einoModel.BaseChatModel
 	visionModel einoModel.BaseChatModel
 	files       *FileService
+	rag         *rag.Retriever
+	syncer      *rag.DynamicSyncer
 	prompts     *prompt.Registry
 	cbHandler   callbacks.Handler
 	log         *zap.Logger
@@ -113,6 +130,9 @@ func (s *GuideService) GenerateChampionGuide(
 		return nil, err
 	}
 	input = s.optimizer.OptimizeChampionGuide(ctx, input, contextHint)
+	if strings.TrimSpace(input.ReferenceData) == "" {
+		input.ReferenceData = s.buildChampionReferenceData(ctx, userID, input)
+	}
 
 	msgs, err := s.prompts.FormatChampionGuide(ctx, input)
 	if err != nil {
@@ -164,6 +184,9 @@ func (s *GuideService) StreamChampionGuide(
 		return nil, err
 	}
 	input = s.optimizer.OptimizeChampionGuide(ctx, input, contextHint)
+	if strings.TrimSpace(input.ReferenceData) == "" {
+		input.ReferenceData = s.buildChampionReferenceData(ctx, userID, input)
+	}
 
 	msgs, err := s.prompts.FormatChampionGuide(ctx, input)
 	if err != nil {
@@ -294,9 +317,12 @@ func (s *GuideService) prepareAugmentPick(
 		return nil, nil, nil, input, err
 	}
 
-	// 若用户传了文本参数（英雄/位阶/候选海克斯等），照常做词典与纠错优化；纯截图无文字参数时跳过以降低延迟
+	// 若用户传了文本参数（英雄/位阶/候选海克斯等），照常做词典与纠错优化，并联动动态 MCP + 本地 RAG；纯截图无文字参数时跳过以降低延迟
 	if strings.TrimSpace(input.Champion) != "" || len(input.Options) > 0 || strings.TrimSpace(input.Band) != "" {
 		input = s.optimizer.OptimizeAugmentPick(ctx, input, contextHint)
+		if strings.TrimSpace(input.ReferenceData) == "" {
+			input.ReferenceData = s.buildAugmentPickReferenceData(ctx, userID, input)
+		}
 	}
 
 	msgs, err := s.prompts.FormatAugmentPick(ctx, input)
@@ -313,6 +339,42 @@ func (s *GuideService) prepareAugmentPick(
 	}
 
 	return conv, loadedImages, msgs, input, nil
+}
+
+func (s *GuideService) buildChampionReferenceData(ctx context.Context, userID string, input prompt.ChampionGuideInput) string {
+	var parts []string
+	// 1. Cache-Aside：若当前版本该英雄尚未沉淀到本地 RAG，优先经 MCP 拉取实时攻略并异步反哺知识库
+	if s.syncer != nil {
+		if liveRef, fromMCP := s.syncer.EnsureChampionKnowledge(ctx, input.Champion); fromMCP && strings.TrimSpace(liveRef) != "" {
+			parts = append(parts, "[实时版本攻略数据（来自 arammayhem MCP）]\n"+liveRef)
+		}
+	}
+	// 2. 检索本地 RAG（包含静态海克斯机制词条 + 同版本已沉淀的动态英雄攻略）
+	if s.rag != nil {
+		query := strings.TrimSpace(strings.Join([]string{"英雄攻略", input.Champion, input.Band, input.EnemyComp}, " "))
+		if ragRef := s.rag.RetrieveContext(ctx, userID, query); strings.TrimSpace(ragRef) != "" {
+			parts = append(parts, ragRef)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func (s *GuideService) buildAugmentPickReferenceData(ctx context.Context, userID string, input prompt.AugmentPickInput) string {
+	var parts []string
+	// 1. 联动动态英雄攻略与候选/已有海克斯精选组合（Cache-Aside）
+	if s.syncer != nil {
+		if dynamicRef := s.syncer.BuildAugmentPickReference(ctx, input.Champion, input.Options, input.CurrentAugments); strings.TrimSpace(dynamicRef) != "" {
+			parts = append(parts, dynamicRef)
+		}
+	}
+	// 2. 检索本地混合 RAG（静态海克斯词条机制 + 4.0 禁选黑名单 + 同版本已沉淀英雄动态分块）
+	if s.rag != nil {
+		query := strings.TrimSpace(strings.Join(collectAugmentPickTexts(input), " "))
+		if ragRef := s.rag.RetrieveContext(ctx, userID, query); strings.TrimSpace(ragRef) != "" {
+			parts = append(parts, ragRef)
+		}
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 func (s *GuideService) selectGuideModel(hasImages bool) einoModel.BaseChatModel {

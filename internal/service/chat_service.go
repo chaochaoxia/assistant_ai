@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"strings"
 
+	"assistant_ai/internal/ai/agent"
 	"assistant_ai/internal/ai/callback"
 	"assistant_ai/internal/ai/guard"
 	"assistant_ai/internal/ai/memory"
 	"assistant_ai/internal/ai/prompt"
+	"assistant_ai/internal/ai/rag"
 	"assistant_ai/internal/ai/rewriter"
 	"assistant_ai/internal/model"
 	"assistant_ai/internal/repo"
@@ -61,12 +63,28 @@ func WithChatMultimodal(visionModel einoModel.BaseChatModel, files *FileService)
 	}
 }
 
-// ChatService 负责多用户隔离的会话管理与多轮上下文对话（支持当前轮看图 + 历史纯文本记忆）。
+// WithChatRAG 挂载 RAG 检索器，自动为多轮对话注入知识库 reference_data。
+func WithChatRAG(retriever *rag.Retriever) ChatOption {
+	return func(s *ChatService) {
+		s.rag = retriever
+	}
+}
+
+// WithChatAgent 挂载支持 MCP 工具调用的 Eino ToolRunner（纯文本多轮对话时自主按需调用外部实时工具）。
+func WithChatAgent(runner *agent.ToolRunner) ChatOption {
+	return func(s *ChatService) {
+		s.agent = runner
+	}
+}
+
+// ChatService 负责多用户隔离的会话管理与多轮上下文对话（支持当前轮看图 + 历史纯文本记忆 + RAG 知识增强 + MCP 工具调用）。
 type ChatService struct {
 	convRepo    repo.ConversationRepository
 	chatModel   einoModel.BaseChatModel
 	visionModel einoModel.BaseChatModel
+	agent       *agent.ToolRunner
 	files       *FileService
+	rag         *rag.Retriever
 	prompts     *prompt.Registry
 	cbHandler   callbacks.Handler
 	log         *zap.Logger
@@ -193,7 +211,12 @@ func (s *ChatService) SendMessage(ctx context.Context, userID, convID, content s
 
 	targetModel := s.selectModel(len(turn.images) > 0)
 	callCtx := s.withModelCallbacks(ctx, targetModel, prompt.TemplateIDAramChat)
-	resp, err := targetModel.Generate(callCtx, turn.messages)
+	var resp *schema.Message
+	if len(turn.images) == 0 && s.agent != nil && s.agent.HasTools() {
+		resp, err = s.agent.Run(callCtx, turn.messages)
+	} else {
+		resp, err = targetModel.Generate(callCtx, turn.messages)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("generate chat reply failed: %w", err)
 	}
@@ -236,7 +259,12 @@ func (s *ChatService) StreamMessage(ctx context.Context, userID, convID, content
 
 	targetModel := s.selectModel(len(turn.images) > 0)
 	callCtx := s.withModelCallbacks(ctx, targetModel, prompt.TemplateIDAramChat)
-	sr, err := targetModel.Stream(callCtx, turn.messages)
+	var sr *schema.StreamReader[*schema.Message]
+	if len(turn.images) == 0 && s.agent != nil && s.agent.HasTools() {
+		sr, err = s.agent.Stream(callCtx, turn.messages)
+	} else {
+		sr, err = targetModel.Stream(callCtx, turn.messages)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("stream chat reply failed: %w", err)
 	}
@@ -324,6 +352,10 @@ func (s *ChatService) prepareTurn(ctx context.Context, userID, convID, content s
 	// 纯文字或携带具体提问文本时走输入优化器；仅发图无自定义提问时跳过以降低延迟
 	if content != "" {
 		chatInput = s.optimizer.OptimizeChat(ctx, chatInput, contextHint)
+	}
+	if s.rag != nil && strings.TrimSpace(chatInput.ReferenceData) == "" && strings.TrimSpace(content) != "" {
+		ragQuery := strings.TrimSpace(strings.Join([]string{chatInput.Champion, chatInput.Band, chatInput.Message}, " "))
+		chatInput.ReferenceData = s.rag.RetrieveContext(ctx, userID, ragQuery)
 	}
 
 	formatted, err := s.prompts.FormatAramChat(ctx, chatInput)
