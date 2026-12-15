@@ -1,0 +1,111 @@
+id: champion_guide
+name: LOL海克斯大乱斗4.0 - 单英雄核心攻略
+version: "2.0.0"
+description: 聚焦单英雄的海克斯优先级、海克斯联动原理与出装路线（高胜率主推 + 1套整活流派），输出精简结构化JSON
+format: go_template
+include_system: system/lol_aram_expert.yaml
+output_format: json
+variables:
+  - name: champion
+    required: true
+    description: 英雄名称或国服外号（如：卡莎、厄加特、大树）
+  - name: band
+    required: false
+    default: ""
+    description: 本局音乐季乐队机制（可选，仅作为选海克斯与出装参考）
+  - name: enemy_comp
+    required: false
+    default: ""
+    description: 敌方阵容特征（可选，用于针对性调整出装）
+  - name: reference_data
+    required: false
+    default: ""
+    description: 外部检索或工具查询注入的4.0实时参考数据（可选，供RAG/Agent使用）
+messages:
+  - role: placeholder
+    key: history
+    optional: true
+  - role: user
+    content: |
+      请为【{{ .champion }}】生成一份《英雄联盟》海克斯大乱斗 4.0（音乐季）的精简实战攻略，只聚焦三个核心问题：
+      1. 优先选什么海克斯（按棱彩 / 黄金 / 白银分位阶）
+      2. 海克斯之间、以及海克斯与英雄技能/装备如何联动
+      3. 装备怎么出（高胜率主推路线 + 1套整活流派）
+      {{- if .band }}
+      【本局乐队参考】：{{ .band }}
+      {{- end }}
+      {{- if .enemy_comp }}
+      【敌方阵容参考】：{{ .enemy_comp }}（请在 situational_items 中重点针对）
+      {{- end }}
+      {{- if .reference_data }}
+
+      【参考数据 / 知识库资料（最高事实源，请严格遵循）】：
+      {{ .reference_data }}
+      {{- end }}
+
+      请严格按照以下 JSON Schema 输出（只输出纯 JSON，不要任何 Markdown 代码块包裹或多余字段）：
+      {
+        "champion_name": "标准中文英雄名（如：虚空之女·卡莎）",
+        "tier": "T0 | T1 | T2 | T3 | T4（仅选其一）",
+        "summary": "35字以内一句话强度与核心玩法定位",
+        "priority_augments": {
+          "prismatic": [
+            {
+              "name": "海克斯中文名",
+              "priority": "S | A",
+              "reason": "为什么优先选它（30字内）"
+            }
+          ],
+          "gold": [
+            {
+              "name": "海克斯中文名",
+              "priority": "S | A",
+              "reason": "为什么优先选它（30字内）"
+            }
+          ],
+          "silver": [
+            {
+              "name": "海克斯中文名",
+              "priority": "S | A",
+              "reason": "为什么优先选它（30字内）"
+            }
+          ]
+        },
+        "augment_combos": [
+          {
+            "combo_name": "联动组合/流派名称",
+            "augments": ["核心海克斯1", "核心海克斯2"],
+            "synergy_mechanism": "明确讲清这些海克斯之间以及与该英雄技能如何联动触发质变（55字内）",
+            "recommended_items": ["配套核心装备1", "配套核心装备2"]
+          }
+        ],
+        "builds": {
+          "high_winrate": {
+            "name": "主推高胜率出装流派名称",
+            "starter_items": ["出门装1", "出门装2"],
+            "boots": "推荐鞋子",
+            "core_items": ["第一件核心", "第二件核心", "第三件核心"],
+            "situational_items": [
+              {
+                "condition": "具体敌方阵容条件（如：敌方>=2名高护甲前排）",
+                "items": ["针对装备1"],
+                "reason": "出装理由（20字内）"
+              }
+            ]
+          },
+          "fun_build": {
+            "name": "整活流派名称",
+            "required_augments": ["核心整活海克斯1", "核心整活海克斯2"],
+            "core_items": ["核心装备1", "核心装备2", "核心装备3"],
+            "how_to_play": "核心联动与整活爽点（45字内）",
+            "risk": "成型门槛或风险提示（20字内）"
+          }
+        },
+        "uncertain_notes": []
+      }
+
+      【数量与精简要求】
+      - priority_augments 的 prismatic / gold / silver 各给 3~4 个（S 级排前面，A 级排后面）。
+      - augment_combos 给 2~3 套最有实战价值的联动组合，重点讲清楚“怎么联动”。
+      - builds.high_winrate.situational_items 给 2~3 条不同敌方阵容的针对装备。
+      - builds.fun_build 给 1 套契合该英雄特色的整活流派。

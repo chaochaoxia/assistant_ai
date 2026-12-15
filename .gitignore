@@ -1,0 +1,24 @@
+# Local environment & secret overrides
+.env
+.env.local
+.env.*.local
+configs/config.local.yaml
+configs/*.local.yaml
+
+# Build outputs & temp files
+bin/
+dist/
+tmp/
+logs/
+uploads/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# OS & Editor
+.DS_Store
+Thumbs.db

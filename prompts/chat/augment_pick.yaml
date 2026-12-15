@@ -1,0 +1,129 @@
+id: augment_pick
+name: LOL海克斯大乱斗4.0 - 局内海克斯三选一极速决策
+version: "2.0.0"
+description: 局内选海克斯倒计时场景的极速决策模板，支持纯文本输入或直接上传局内截图识别，输出结构化JSON
+format: go_template
+include_system: system/lol_aram_expert.yaml
+output_format: json
+variables:
+  - name: champion
+    required: false
+    default: ""
+    description: 当前使用的英雄名称或外号（传截图时可留空，由模型从图中识别）
+  - name: tier
+    required: false
+    default: ""
+    description: 本轮海克斯位阶（棱彩 / 黄金 / 白银；传截图时可留空，由模型从图中识别）
+  - name: options
+    required: false
+    default: ""
+    description: 三个候选海克斯名称（逗号或斜杠分隔；传截图时可留空，由模型从图中识别）
+  - name: has_images
+    required: false
+    default: ""
+    description: 是否附带局内截图（"true" 时启用识图模式）
+  - name: current_augments
+    required: false
+    default: ""
+    description: 已选的海克斯列表（可选）
+  - name: current_items
+    required: false
+    default: ""
+    description: 当前已出装备（可选）
+  - name: band
+    required: false
+    default: ""
+    description: 本局乐队机制（可选）
+  - name: enemy_comp
+    required: false
+    default: ""
+    description: 敌方阵容特征（可选）
+  - name: reference_data
+    required: false
+    default: ""
+    description: 外部检索或工具查询注入的4.0海克斯实时数据（可选，供RAG/Agent使用）
+messages:
+  - role: placeholder
+    key: history
+    optional: true
+  - role: user
+    content: |
+      我正在打《英雄联盟》海克斯大乱斗 4.0（音乐季），请帮我做【局内海克斯三选一】极速决策（默认以高胜率吃分为首要目标；若某选项刚好胡出强力整活流派，请额外标注）。
+      {{- if eq .has_images "true" }}
+
+      【截图识图模式已开启】：
+      - 请直接仔细观察我附带的局内截图，自动识别出：当前使用的英雄、本轮海克斯位阶（棱彩/黄金/白银）、画面中显示的全部候选海克斯名称与效果，以及左下角/计分板中可见的已有海克斯与装备。
+      - 若下方同时提供了文字补充信息，请结合截图与文字综合判断；以截图里实际出现的候选项为准。
+      - 若截图明显与《英雄联盟》海克斯大乱斗无关，请在 one_line_verdict 说明“非LOL海克斯大乱斗截图，无法决策”，并在 uncertain_notes 注明原因。
+      {{- end }}
+      {{- if .champion }}
+      - 当前英雄：{{ .champion }}
+      {{- end }}
+      {{- if .tier }}
+      - 本轮位阶：{{ .tier }}
+      {{- end }}
+      {{- if .options }}
+      - 候选海克斯：{{ .options }}
+      {{- end }}
+      {{- if .current_augments }}
+      - 已有海克斯：{{ .current_augments }}
+      {{- end }}
+      {{- if .current_items }}
+      - 已有装备：{{ .current_items }}
+      {{- end }}
+      {{- if .band }}
+      - 本局乐队：{{ .band }}
+      {{- end }}
+      {{- if .enemy_comp }}
+      - 敌方阵容：{{ .enemy_comp }}
+      {{- end }}
+      {{- if .reference_data }}
+
+      【参考数据 / 知识库资料（最高事实源，请严格遵循）】：
+      {{ .reference_data }}
+      {{- end }}
+
+      请严格按照以下 JSON Schema 输出（只输出纯 JSON，不要任何 Markdown 代码块包裹或额外说明）：
+      {
+        "champion_name": "标准中文英雄名",
+        "tier": "棱彩 | 黄金 | 白银",
+        "best_pick": "优先选择的海克斯名称（若三个均极差仍需填相对最好的一个，并在 should_reroll 标 true）",
+        "ranking": ["第一优先海克斯", "第二优先海克斯", "第三优先海克斯"],
+        "one_line_verdict": "30字以内极简秒选结论（方便倒计时内一眼看完）",
+        "should_reroll": false,
+        "reroll_reason": "若 should_reroll 为 true 说明为什么建议刷新，否则填空字符串",
+        "options_analysis": [
+          {
+            "name": "候选海克斯1",
+            "score": 9,
+            "verdict": "必拿 | 优质 | 勉强可用 | 避坑",
+            "reason": "结合当前英雄与已有构筑的一句话理由（35字内）"
+          },
+          {
+            "name": "候选海克斯2",
+            "score": 6,
+            "verdict": "必拿 | 优质 | 勉强可用 | 避坑",
+            "reason": "一句话理由（35字内）"
+          },
+          {
+            "name": "候选海克斯3",
+            "score": 3,
+            "verdict": "必拿 | 优质 | 勉强可用 | 避坑",
+            "reason": "一句话理由（35字内）"
+          }
+        ],
+        "next_items": [
+          {
+            "item": "选完首选后立刻推荐补的联动装备1",
+            "reason": "联动收益说明（25字内）"
+          }
+        ],
+        "pivot_to_fun_build": false,
+        "fun_build_hint": "若本轮选项触发了该英雄高快乐度整活套路，用30字内说明玩法；否则填空字符串",
+        "uncertain_notes": []
+      }
+
+      【决策质量要求】
+      - options_analysis 必须且只能覆盖用户文字给出或截图中出现的候选海克斯，score 为 1~10 整数。
+      - 若已有海克斯或装备，优先评估“组合化学反应”而非孤立看单个海克斯强度。
+      - next_items 给 1~2 件最关键的后续联动装备。

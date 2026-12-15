@@ -1,0 +1,76 @@
+# 应用默认配置（请勿在此文件中填写 API Key、数据库密码等敏感信息）
+# 敏感信息请放在根目录 .env 文件或通过环境变量注入；本地临时覆盖可使用 configs/config.local.yaml
+
+app:
+  name: assistant_ai
+  env: dev              # dev | prod
+  debug: true
+
+server:
+  host: 0.0.0.0
+  port: 8080
+  read_timeout: 30s
+  write_timeout: 0s     # SSE 流式响应建议为 0s（不限制写超时）或设置较大值
+  shutdown_timeout: 10s
+
+auth:
+  enabled: false         # 是否开启用户 JWT 鉴权（可通过环境变量 AUTH_ENABLED=false 临时关闭方便本地调试）
+  jwt_secret: ""        # 通过环境变量 AUTH_JWT_SECRET 注入（生产环境必填）
+  token_expire: 168h    # JWT 有效期，默认 7 天
+
+database:
+  host: localhost
+  port: 5432
+  user: postgres
+  password: ""          # 通过环境变量 DB_PASSWORD 注入
+  dbname: lol
+  sslmode: disable
+  timezone: Asia/Shanghai
+  max_idle_conns: 10
+  max_open_conns: 50
+  conn_max_lifetime: 1h
+
+log:
+  level: info           # debug | info | warn | error
+  format: console       # console | json
+  output: stdout        # stdout | file | both
+  filename: logs/app.log
+  max_size: 100         # MB
+  max_backups: 7
+  max_age: 30           # days
+  compress: true
+
+storage:
+  driver: local         # local | oss（后续扩展 OSS 只需新增实现）
+  local_dir: uploads    # 本地文件存储根目录（已加入 .gitignore）
+  max_file_size_mb: 5   # 单张图片最大体积（MB）
+  max_images_per_request: 3 # 单次请求最多附带图片数
+
+ai:
+  prompts_dir: prompts
+  memory:
+    max_messages: 20    # 多轮对话窗口保留最近消息条数（20条约等于10轮）
+  pipeline:
+    blocked_words_file: configs/blocked_words.txt
+    dictionary_file: configs/lol_dictionary.yaml
+    enable_guard: true          # 前置拦截器1：违禁词 + LOL 领域相关性校验
+    enable_llm_guard: true      # 未命中白名单时启用轻量 LLM 相关性兜底判定
+    enable_optimizer: true      # 前置拦截器2：词典归一化 + 输入优化
+    enable_llm_optimizer: true  # 启用轻量 LLM 语义改写 / 错别字纠错 / 槽位抽取
+    timeout: 15s                # 前置 LLM 校验/优化单次超时（优化器超时自动降级到词典归一化）
+  llm:
+    provider: qwen      # qwen | openai | deepseek | ...
+    base_url: https://ws-9jcomzo91x5ob4hi.cn-beijing.maas.aliyuncs.com/compatible-mode/v1
+    api_key: ""         # 通过环境变量 AI_LLM_API_KEY 注入
+    model: qwen4-max
+    temperature: 0.7
+    max_tokens: 8192
+    enable_thinking: false # 结构化JSON与局内极速决策建议关闭思考模式；开启后建议保持较大 max_tokens
+    timeout: 120s
+  embedding:
+    provider: ark
+    base_url: https://ark.cn-beijing.volces.com/api/v3
+    api_key: ""         # 通过环境变量 AI_EMBEDDING_API_KEY 注入
+    model: doubao-embedding-vision-251215
+    dimensions: 1024
+    timeout: 30s
