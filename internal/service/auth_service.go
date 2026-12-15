@@ -40,7 +40,7 @@ func NewAuthService(users repo.UserRepository, jwtMgr *auth.JWTManager) *AuthSer
 	}
 }
 
-// Register 注册新用户（加盐 MD5 存密码）并直接签发 JWT。
+// Register 注册新用户（纯 MD5 存密码，不加盐，默认角色 user）并直接签发 JWT。
 func (s *AuthService) Register(ctx context.Context, username, password, nickname string) (*AuthResult, error) {
 	username = strings.TrimSpace(username)
 	nickname = strings.TrimSpace(nickname)
@@ -54,16 +54,12 @@ func (s *AuthService) Register(ctx context.Context, username, password, nickname
 		return nil, err
 	}
 
-	salt, err := auth.GenerateSalt()
-	if err != nil {
-		return nil, err
-	}
-
 	user := &model.User{
 		Username:     username,
-		PasswordHash: auth.HashPassword(password, salt),
-		Salt:         salt,
+		PasswordHash: auth.HashPassword(password),
+		Salt:         "",
 		Nickname:     nickname,
+		Role:         model.UserRoleUser,
 		Status:       model.UserStatusActive,
 	}
 	if err := s.users.Create(ctx, user); err != nil {
@@ -73,7 +69,7 @@ func (s *AuthService) Register(ctx context.Context, username, password, nickname
 		return nil, err
 	}
 
-	token, expiresAt, err := s.jwt.GenerateToken(user.ID, user.Username)
+	token, expiresAt, err := s.jwt.GenerateToken(user.ID, user.Username, user.Role)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +81,7 @@ func (s *AuthService) Register(ctx context.Context, username, password, nickname
 	}, nil
 }
 
-// Login 校验账号与加盐 MD5 密码并签发 JWT。
+// Login 校验账号与 MD5 密码并签发 JWT。
 func (s *AuthService) Login(ctx context.Context, username, password string) (*AuthResult, error) {
 	username = strings.TrimSpace(username)
 	user, err := s.users.FindByUsername(ctx, username)
@@ -100,11 +96,15 @@ func (s *AuthService) Login(ctx context.Context, username, password string) (*Au
 		return nil, ErrUserDisabled
 	}
 
-	if !auth.VerifyPassword(password, user.Salt, user.PasswordHash) {
+	if !auth.VerifyPassword(password, user.PasswordHash) {
 		return nil, ErrInvalidCredentials
 	}
 
-	token, expiresAt, err := s.jwt.GenerateToken(user.ID, user.Username)
+	role := user.Role
+	if strings.TrimSpace(role) == "" {
+		role = model.UserRoleUser
+	}
+	token, expiresAt, err := s.jwt.GenerateToken(user.ID, user.Username, role)
 	if err != nil {
 		return nil, err
 	}

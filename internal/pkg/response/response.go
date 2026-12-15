@@ -14,11 +14,12 @@ const (
 	CodeBlockedContent = 40001 // 命中违禁词或 Prompt 注入
 	CodeOffTopic       = 40002 // 与 LOL 游戏无关的问题
 	CodeUnauthorized   = 40100
-	CodeForbidden      = 40300
-	CodeNotFound       = 40400
-	CodeConflict       = 40900
-	CodeInternalError  = 50000
-	CodeAIError        = 50200
+	CodeForbidden       = 40300
+	CodeNotFound        = 40400
+	CodeConflict        = 40900
+	CodeTooManyRequests = 42900
+	CodeInternalError   = 50000
+	CodeAIError         = 50200
 )
 
 // Body 统一 HTTP JSON 响应结构。
@@ -61,6 +62,16 @@ func NotFound(c *gin.Context, msg string) {
 // Unauthorized 返回 401 未认证错误。
 func Unauthorized(c *gin.Context, msg string) {
 	Fail(c, http.StatusUnauthorized, CodeUnauthorized, msg)
+}
+
+// Forbidden 返回 403 权限不足错误。
+func Forbidden(c *gin.Context, msg string) {
+	Fail(c, http.StatusForbidden, CodeForbidden, msg)
+}
+
+// TooManyRequests 返回 429 触发限流或每日配额超限错误。
+func TooManyRequests(c *gin.Context, msg string) {
+	Fail(c, http.StatusTooManyRequests, CodeTooManyRequests, msg)
 }
 
 // Conflict 返回 409 资源冲突错误（如用户名已存在）。

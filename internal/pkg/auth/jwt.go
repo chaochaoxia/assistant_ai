@@ -13,10 +13,11 @@ var (
 	ErrInvalidToken = errors.New("invalid or expired token")
 )
 
-// Claims 定义 JWT 载荷，携带用于多用户隔离的 user_id。
+// Claims 定义 JWT 载荷，携带用于多用户隔离的 user_id 与 RBAC 角色 role。
 type Claims struct {
 	UserID   string `json:"user_id"`
 	Username string `json:"username"`
+	Role     string `json:"role"`
 	jwt.RegisteredClaims
 }
 
@@ -40,14 +41,20 @@ func NewJWTManager(secret string, expire time.Duration) (*JWTManager, error) {
 	}, nil
 }
 
-// GenerateToken 为指定用户签发 HS256 JWT，并返回过期时间。
-func (m *JWTManager) GenerateToken(userID, username string) (string, time.Time, error) {
+// GenerateToken 为指定用户签发 HS256 JWT，并返回过期时间（role 留空时默认 "user"）。
+func (m *JWTManager) GenerateToken(userID, username string, role ...string) (string, time.Time, error) {
 	now := time.Now()
 	expiresAt := now.Add(m.expire)
+
+	userRole := "user"
+	if len(role) > 0 && strings.TrimSpace(role[0]) != "" {
+		userRole = strings.TrimSpace(role[0])
+	}
 
 	claims := Claims{
 		UserID:   userID,
 		Username: username,
+		Role:     userRole,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   userID,
 			IssuedAt:  jwt.NewNumericDate(now),
@@ -78,6 +85,9 @@ func (m *JWTManager) ParseToken(tokenStr string) (*Claims, error) {
 	claims, ok := token.Claims.(*Claims)
 	if !ok || !token.Valid || strings.TrimSpace(claims.UserID) == "" {
 		return nil, ErrInvalidToken
+	}
+	if strings.TrimSpace(claims.Role) == "" {
+		claims.Role = "user"
 	}
 	return claims, nil
 }

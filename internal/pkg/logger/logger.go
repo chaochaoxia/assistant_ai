@@ -18,6 +18,7 @@ type ctxKey string
 const (
 	requestIDCtxKey ctxKey = "request_id"
 	userIDCtxKey    ctxKey = "user_id"
+	userRoleCtxKey  ctxKey = "user_role"
 )
 
 // Init 根据配置初始化全局 Zap Logger。
@@ -82,6 +83,25 @@ func UserIDFromContext(ctx context.Context) string {
 		return ""
 	}
 	if v, ok := ctx.Value(userIDCtxKey).(string); ok {
+		return v
+	}
+	return ""
+}
+
+// WithUserRole 将当前登录用户的 RBAC 角色（user / admin）写入 context。
+func WithUserRole(ctx context.Context, role string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, userRoleCtxKey, role)
+}
+
+// UserRoleFromContext 从 context 提取当前登录用户的 RBAC 角色。
+func UserRoleFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if v, ok := ctx.Value(userRoleCtxKey).(string); ok {
 		return v
 	}
 	return ""

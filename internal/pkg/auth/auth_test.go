@@ -5,28 +5,17 @@ import (
 	"time"
 )
 
-func TestSaltedMD5Password(t *testing.T) {
-	salt1, err := GenerateSalt()
-	if err != nil {
-		t.Fatalf("GenerateSalt failed: %v", err)
+func TestUnsaltedMD5Password(t *testing.T) {
+	hash1 := HashPassword("secret123")
+	hash2 := HashPassword("secret123")
+	// md5("secret123") = 721a9b52bfceacc503c056e3b9b93cfa
+	if len(hash1) != 32 || hash1 != hash2 {
+		t.Fatalf("unsalted md5 hashes should be 32 chars and deterministic: %q vs %q", hash1, hash2)
 	}
-	salt2, err := GenerateSalt()
-	if err != nil {
-		t.Fatalf("GenerateSalt failed: %v", err)
-	}
-	if len(salt1) != 32 || salt1 == salt2 {
-		t.Fatalf("expected distinct 32-char salts, got %q and %q", salt1, salt2)
-	}
-
-	hash1 := HashPassword("secret123", salt1)
-	hash2 := HashPassword("secret123", salt2)
-	if len(hash1) != 32 || hash1 == hash2 {
-		t.Fatalf("salted md5 hashes should be 32 chars and distinct: %q vs %q", hash1, hash2)
-	}
-	if !VerifyPassword("secret123", salt1, hash1) {
+	if !VerifyPassword("secret123", hash1) {
 		t.Error("VerifyPassword failed for valid password")
 	}
-	if VerifyPassword("wrongpass", salt1, hash1) {
+	if VerifyPassword("wrongpass", hash1) {
 		t.Error("VerifyPassword succeeded for wrong password")
 	}
 }
@@ -37,7 +26,7 @@ func TestJWTGenerateAndParse(t *testing.T) {
 		t.Fatalf("NewJWTManager failed: %v", err)
 	}
 
-	token, exp, err := mgr.GenerateToken("user-1", "alice")
+	token, exp, err := mgr.GenerateToken("user-1", "alice", "admin")
 	if err != nil {
 		t.Fatalf("GenerateToken failed: %v", err)
 	}
@@ -49,8 +38,18 @@ func TestJWTGenerateAndParse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseToken failed: %v", err)
 	}
-	if claims.UserID != "user-1" || claims.Username != "alice" {
+	if claims.UserID != "user-1" || claims.Username != "alice" || claims.Role != "admin" {
 		t.Errorf("unexpected claims: %+v", claims)
+	}
+
+	// 不传 role 时默认 user
+	tokenDefault, _, err := mgr.GenerateToken("user-2", "bob")
+	if err != nil {
+		t.Fatalf("GenerateToken default role failed: %v", err)
+	}
+	claimsDefault, err := mgr.ParseToken(tokenDefault)
+	if err != nil || claimsDefault.Role != "user" {
+		t.Errorf("expected default role=user, got claims=%+v err=%v", claimsDefault, err)
 	}
 
 	if _, err := mgr.ParseToken("invalid.token.here"); err == nil {
