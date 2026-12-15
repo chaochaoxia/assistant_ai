@@ -5,8 +5,8 @@ import (
 )
 
 func TestCleanMarkup(t *testing.T) {
-	in := `每当你[stat:cc]定身[/stat]或[stat:cc]缚地[/stat]一个敌人时，获得护甲。`
-	want := `每当你定身或缚地一个敌人时，获得护甲。`
+	in := `每当你[stat:cc]定身[/stat]或[stat:cc]缚地[/stat]一个敌人时，获得<shield>65%最大生命值护盾</shield><br/>并造成<magicDamage>120点魔法伤害</magicDamage>。`
+	want := "每当你定身或缚地一个敌人时，获得65%最大生命值护盾\n并造成120点魔法伤害。"
 	if got := CleanMarkup(in); got != want {
 		t.Errorf("CleanMarkup = %q, want %q", got, want)
 	}

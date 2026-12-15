@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"unicode"
 
 	"go.yaml.in/yaml/v3"
@@ -19,6 +20,7 @@ type Dictionary struct {
 	Items          map[string]string `yaml:"items"`
 	DomainKeywords []string          `yaml:"domain_keywords"`
 
+	mu             sync.RWMutex
 	championsLower map[string]string
 	tiersLower     map[string]string
 	bandsLower     map[string]string
@@ -84,6 +86,54 @@ func (d *Dictionary) buildIndexes() {
 	})
 }
 
+// MergeChampions 动态合并全量英雄名/称号/英文名到词典与 L1 快通白名单（例如启动时合并 arammayhem 全量 173 位英雄），
+// 防止未写入静态 yaml 的英雄（如赵信、千珏、梅尔等）触发 L2 LLM 拦截器误判或增加额外延迟。
+func (d *Dictionary) MergeChampions(entries map[string]string) {
+	if d == nil || len(entries) == 0 {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if d.championsLower == nil {
+		d.championsLower = make(map[string]string)
+	}
+	seen := make(map[string]struct{}, len(d.fastPassTerms)+len(entries)*2)
+	for _, t := range d.fastPassTerms {
+		seen[t] = struct{}{}
+	}
+	addTerm := func(s string) {
+		k := strings.ToLower(strings.TrimSpace(s))
+		if k == "" {
+			return
+		}
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			d.fastPassTerms = append(d.fastPassTerms, k)
+		}
+	}
+
+	changed := false
+	for alias, std := range entries {
+		lk := strings.ToLower(strings.TrimSpace(alias))
+		std = strings.TrimSpace(std)
+		if lk == "" || std == "" {
+			continue
+		}
+		if _, exists := d.championsLower[lk]; !exists {
+			d.championsLower[lk] = std
+			changed = true
+		}
+		addTerm(lk)
+		addTerm(std)
+	}
+	if changed {
+		sort.Slice(d.fastPassTerms, func(i, j int) bool {
+			return len([]rune(d.fastPassTerms[i])) > len([]rune(d.fastPassTerms[j]))
+		})
+	}
+}
+
 // ContainsLOLKeyword 判断文本是否明确包含 LOL 领域实体或术语（用于 L1 白名单快通）。
 func (d *Dictionary) ContainsLOLKeyword(text string) (string, bool) {
 	if d == nil {
@@ -93,7 +143,10 @@ func (d *Dictionary) ContainsLOLKeyword(text string) (string, bool) {
 	if lower == "" {
 		return "", false
 	}
-	for _, term := range d.fastPassTerms {
+	d.mu.RLock()
+	terms := d.fastPassTerms
+	d.mu.RUnlock()
+	for _, term := range terms {
 		// 对纯 ASCII 短词（如 "ad", "ap", "cd", "ez", "vn"）做词边界检查，避免误把 "bad"/"apple"/"code" 当作 LOL 词
 		if isPureASCII(term) && len(term) <= 4 {
 			if containsASCIIWord(lower, term) {
@@ -114,7 +167,10 @@ func (d *Dictionary) NormalizeChampion(raw string) string {
 	if d == nil || trimmed == "" {
 		return trimmed
 	}
-	if std, ok := d.championsLower[strings.ToLower(trimmed)]; ok {
+	d.mu.RLock()
+	std, ok := d.championsLower[strings.ToLower(trimmed)]
+	d.mu.RUnlock()
+	if ok {
 		return std
 	}
 	return trimmed
@@ -165,6 +221,7 @@ func (d *Dictionary) ExtractChampionFromText(text string) string {
 	if lower == "" {
 		return ""
 	}
+	d.mu.RLock()
 	keys := make([]string, 0, len(d.championsLower))
 	for k := range d.championsLower {
 		keys = append(keys, k)
@@ -175,14 +232,19 @@ func (d *Dictionary) ExtractChampionFromText(text string) string {
 	for _, k := range keys {
 		if isPureASCII(k) && len(k) <= 4 {
 			if containsASCIIWord(lower, k) {
-				return d.championsLower[k]
+				val := d.championsLower[k]
+				d.mu.RUnlock()
+				return val
 			}
 			continue
 		}
 		if strings.Contains(lower, k) {
-			return d.championsLower[k]
+			val := d.championsLower[k]
+			d.mu.RUnlock()
+			return val
 		}
 	}
+	d.mu.RUnlock()
 	return ""
 }
 

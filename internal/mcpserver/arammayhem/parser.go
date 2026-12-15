@@ -10,6 +10,8 @@ import (
 var (
 	reScriptStyleSVG = regexp.MustCompile(`(?s)<script.*?</script>|<style.*?</style>|<svg.*?</svg>`)
 	reHTMLTag        = regexp.MustCompile(`<[^>]+>`)
+	reBRTag          = regexp.MustCompile(`(?i)<br\s*/?>`)
+	reRiotXMLTag     = regexp.MustCompile(`</?[a-zA-Z][a-zA-Z0-9_-]*(?:\s+[^>]*)?/?>`)
 	reStatTag        = regexp.MustCompile(`\[/?stat(?::[^\]]+)?\]`)
 	reJSONLD         = regexp.MustCompile(`(?s)<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>`)
 	rePickRate       = regexp.MustCompile(`登场率\s*\|?\s*([0-9]+(?:\.[0-9]+)?%)`)
@@ -20,9 +22,11 @@ var (
 	reImgAlt         = regexp.MustCompile(`<img[^>]*alt="([^"]+)"[^>]*>`)
 )
 
-// CleanMarkup 清理 arammayhem.com 强化描述中的 [stat:cc]...[/stat] 富文本标签。
+// CleanMarkup 清理 arammayhem.com / Riot 客户端原始富文本标签（如 [stat:cc]...[/stat]、<shield>...</shield>、<magicDamage>、<br> 等）。
 func CleanMarkup(s string) string {
 	s = reStatTag.ReplaceAllString(s, "")
+	s = reBRTag.ReplaceAllString(s, "\n")
+	s = reRiotXMLTag.ReplaceAllString(s, "")
 	return strings.TrimSpace(html.UnescapeString(s))
 }
 

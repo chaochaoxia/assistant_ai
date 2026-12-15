@@ -33,6 +33,7 @@ type Dependencies struct {
 	GuideHandler     *handler.GuideHandler
 	FileHandler      *handler.FileHandler
 	KnowledgeHandler *handler.KnowledgeHandler
+	AssetHandler     *handler.AssetHandler
 	Debug            bool
 }
 
@@ -95,6 +96,7 @@ func New(deps Dependencies) *gin.Engine {
 			"database":     dbStatus,
 			"redis":        redisStatus,
 			"mcp":          mcpStatus,
+			"auth_enabled": !deps.AuthDisabled,
 			"prompt_count": promptCount,
 		})
 	})
@@ -119,10 +121,14 @@ func New(deps Dependencies) *gin.Engine {
 	if knowledgeHandler == nil {
 		knowledgeHandler = handler.NewKnowledgeHandler(nil, deps.Logger)
 	}
+	assetHandler := deps.AssetHandler
+	if assetHandler == nil {
+		assetHandler = handler.NewAssetHandler(nil, deps.Logger)
+	}
 
 	v1 := engine.Group("/api/v1")
 	{
-		// 公开接口：提示词元信息、用户注册与登录
+		// 公开接口：提示词元信息、游戏图标资源字典、用户注册与登录
 		v1.GET("/prompts", func(c *gin.Context) {
 			if deps.PromptRegistry == nil {
 				response.OK(c, []prompt.TemplateMeta{})
@@ -130,6 +136,7 @@ func New(deps Dependencies) *gin.Engine {
 			}
 			response.OK(c, deps.PromptRegistry.List())
 		})
+		v1.GET("/assets/catalog", assetHandler.GetCatalog)
 
 		authGroup := v1.Group("/auth")
 		{
