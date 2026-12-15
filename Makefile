@@ -1,4 +1,4 @@
-.PHONY: run test build tidy db-up db-down redis-up redis-down ingest mcp-run
+.PHONY: run test build tidy db-up db-down redis-up redis-down ingest mcp-run web-dev web-build
 
 GO_ENV := GO111MODULE=on
 
@@ -31,3 +31,9 @@ redis-up:
 
 redis-down:
 	docker compose stop redis
+
+web-dev:
+	cd web && npm run dev
+
+web-build:
+	cd web && npm run build

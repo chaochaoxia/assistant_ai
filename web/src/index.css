@@ -1,0 +1,152 @@
+@import "tailwindcss";
+
+@theme {
+  --color-hex-bg: #060b14;
+  --color-hex-panel: #0b1424;
+  --color-hex-card: #101c30;
+  --color-hex-elevated: #15243d;
+  --color-hex-gold: #c8aa6e;
+  --color-hex-gold-bright: #f0e6d2;
+  --color-hex-gold-dim: #785a28;
+  --color-hex-cyan: #0ac8b9;
+  --color-hex-cyan-soft: #005a82;
+  --color-hex-muted: #93a3b8;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family:
+      "PingFang SC",
+      "Hiragino Sans GB",
+      "Microsoft YaHei",
+      system-ui,
+      -apple-system,
+      sans-serif;
+  }
+
+  body {
+    background-color: #060b14;
+    background-image:
+      radial-gradient(ellipse 80% 50% at 50% -15%, rgba(10, 200, 185, 0.12), transparent 65%),
+      radial-gradient(ellipse 60% 45% at 90% 10%, rgba(200, 170, 110, 0.08), transparent 60%);
+    color: #f0e6d2;
+  }
+}
+
+/* 自定义暗黑鎏金滚动条 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(200, 170, 110, 0.22);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(200, 170, 110, 0.45);
+}
+
+/* 海克斯卡牌发光边 */
+.hex-border {
+  border: 1px solid rgba(200, 170, 110, 0.22);
+}
+.hex-border-active {
+  border: 1px solid rgba(10, 200, 185, 0.55);
+  box-shadow: 0 0 20px -6px rgba(10, 200, 185, 0.35);
+}
+.hex-card {
+  background: linear-gradient(180deg, rgba(16, 28, 48, 0.92) 0%, rgba(10, 18, 34, 0.96) 100%);
+  border: 1px solid rgba(200, 170, 110, 0.2);
+}
+.prismatic-ring {
+  background: linear-gradient(135deg, #22d3ee 0%, #c084fc 50%, #fbbf24 100%);
+}
+.gold-ring {
+  background: linear-gradient(135deg, #f7d774 0%, #c89b3c 55%, #785a28 100%);
+}
+.silver-ring {
+  background: linear-gradient(135deg, #e2e8f0 0%, #94a3b8 55%, #475569 100%);
+}
+
+/* Markdown 正文海克斯暗黑排版 */
+.hex-prose {
+  font-size: 0.9375rem;
+  line-height: 1.72;
+  color: #e6dfd0;
+}
+.hex-prose h1,
+.hex-prose h2,
+.hex-prose h3 {
+  color: #f0e6d2;
+  font-weight: 600;
+  margin-top: 1.1em;
+  margin-bottom: 0.5em;
+}
+.hex-prose h2 {
+  font-size: 1.08rem;
+  border-bottom: 1px solid rgba(200, 170, 110, 0.18);
+  padding-bottom: 0.3em;
+}
+.hex-prose h3 {
+  font-size: 0.98rem;
+  color: #c8aa6e;
+}
+.hex-prose p {
+  margin: 0.5em 0;
+}
+.hex-prose ul,
+.hex-prose ol {
+  margin: 0.5em 0;
+  padding-left: 1.35em;
+}
+.hex-prose ul {
+  list-style: disc;
+}
+.hex-prose ol {
+  list-style: decimal;
+}
+.hex-prose li {
+  margin: 0.28em 0;
+}
+.hex-prose strong {
+  color: #f7ebd2;
+  font-weight: 600;
+}
+.hex-prose blockquote {
+  border-left: 3px solid #0ac8b9;
+  background: rgba(10, 200, 185, 0.06);
+  padding: 0.55em 0.9em;
+  margin: 0.7em 0;
+  border-radius: 0 0.5rem 0.5rem 0;
+  color: #cbd5e1;
+}
+.hex-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75em 0;
+  font-size: 0.875rem;
+}
+.hex-prose th {
+  text-align: left;
+  padding: 0.5em 0.75em;
+  background: rgba(200, 170, 110, 0.1);
+  color: #c8aa6e;
+  border-bottom: 1px solid rgba(200, 170, 110, 0.28);
+}
+.hex-prose td {
+  padding: 0.45em 0.75em;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+}
+.hex-prose code {
+  background: rgba(10, 200, 185, 0.12);
+  color: #67e8f9;
+  padding: 0.1em 0.35em;
+  border-radius: 0.25rem;
+  font-size: 0.85em;
+}

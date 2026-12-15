@@ -11,6 +11,9 @@ dist/
 tmp/
 logs/
 uploads/
+web/node_modules/
+web/dist/
+*.tsbuildinfo
 *.exe
 *.exe~
 *.dll
