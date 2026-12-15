@@ -14,7 +14,7 @@ server:
   shutdown_timeout: 10s
 
 auth:
-  enabled: false         # 是否开启用户 JWT 鉴权（可通过环境变量 AUTH_ENABLED=false 临时关闭方便本地调试）
+  enabled: true         # 是否开启用户 JWT 鉴权（可通过环境变量 AUTH_ENABLED=false 临时关闭方便本地调试）
   jwt_secret: ""        # 通过环境变量 AUTH_JWT_SECRET 注入（生产环境必填）
   token_expire: 168h    # JWT 有效期，默认 7 天
 
@@ -66,10 +66,12 @@ log:
   compress: true
 
 storage:
-  driver: local         # local | oss（后续扩展 OSS 只需新增实现）
-  local_dir: uploads    # 本地文件存储根目录（已加入 .gitignore）
-  max_file_size_mb: 5   # 单张图片最大体积（MB）
+  driver: local             # local | oss（后续扩展 OSS 只需新增实现）
+  local_dir: uploads        # 本地文件存储根目录（已加入 .gitignore）
+  max_file_size_mb: 5       # 单张图片最大体积（MB）
   max_images_per_request: 3 # 单次请求最多附带图片数
+  retention_days: 7         # 原图自动过期保留天数（默认 7 天；填 0 表示永久保留不清理）
+  cleanup_interval: 6h      # 后台过期原图清理巡检间隔
 
 ai:
   prompts_dir: prompts

@@ -70,6 +70,30 @@ func (r *memAttachmentRepo) FindByIDs(_ context.Context, userID string, ids []st
 	return out, nil
 }
 
+func (r *memAttachmentRepo) ListExpired(_ context.Context, before time.Time, limit int) ([]model.Attachment, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var out []model.Attachment
+	for _, att := range r.byID {
+		if att.CreatedAt.Before(before) {
+			out = append(out, *att)
+			if limit > 0 && len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (r *memAttachmentRepo) DeleteByIDs(_ context.Context, ids []string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, id := range ids {
+		delete(r.byID, id)
+	}
+	return nil
+}
+
 func makeSamplePNG(t *testing.T) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, 4, 4))

@@ -3,6 +3,7 @@ package repo
 import (
 	"context"
 	"errors"
+	"time"
 
 	"assistant_ai/internal/model"
 	"gorm.io/gorm"
@@ -13,6 +14,8 @@ type AttachmentRepository interface {
 	Create(ctx context.Context, att *model.Attachment) error
 	FindByID(ctx context.Context, userID, id string) (*model.Attachment, error)
 	FindByIDs(ctx context.Context, userID string, ids []string) ([]model.Attachment, error)
+	ListExpired(ctx context.Context, before time.Time, limit int) ([]model.Attachment, error)
+	DeleteByIDs(ctx context.Context, ids []string) error
 }
 
 type gormAttachmentRepo struct {
@@ -53,4 +56,28 @@ func (r *gormAttachmentRepo) FindByIDs(ctx context.Context, userID string, ids [
 		return nil, err
 	}
 	return list, nil
+}
+
+func (r *gormAttachmentRepo) ListExpired(ctx context.Context, before time.Time, limit int) ([]model.Attachment, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	var list []model.Attachment
+	if err := r.db.WithContext(ctx).
+		Where("created_at < ?", before).
+		Order("created_at ASC").
+		Limit(limit).
+		Find(&list).Error; err != nil {
+		return nil, err
+	}
+	return list, nil
+}
+
+func (r *gormAttachmentRepo) DeleteByIDs(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return r.db.WithContext(ctx).
+		Where("id IN ?", ids).
+		Delete(&model.Attachment{}).Error
 }

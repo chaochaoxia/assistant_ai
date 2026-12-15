@@ -63,10 +63,12 @@ type AramMayhemMCPConfig struct {
 }
 
 type StorageConfig struct {
-	Driver              string `mapstructure:"driver"`
-	LocalDir            string `mapstructure:"local_dir"`
-	MaxFileSizeMB       int    `mapstructure:"max_file_size_mb"`
-	MaxImagesPerRequest int    `mapstructure:"max_images_per_request"`
+	Driver              string        `mapstructure:"driver"`
+	LocalDir            string        `mapstructure:"local_dir"`
+	MaxFileSizeMB       int           `mapstructure:"max_file_size_mb"`
+	MaxImagesPerRequest int           `mapstructure:"max_images_per_request"`
+	RetentionDays       int           `mapstructure:"retention_days"`   // 原图保留天数（0 表示永久保留不清理）
+	CleanupInterval     time.Duration `mapstructure:"cleanup_interval"` // 后台定时清理巡检间隔
 }
 
 // MaxFileSizeBytes 返回单文件最大字节数。
@@ -382,6 +384,8 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("storage.local_dir", "uploads")
 	v.SetDefault("storage.max_file_size_mb", 5)
 	v.SetDefault("storage.max_images_per_request", 3)
+	v.SetDefault("storage.retention_days", 7)
+	v.SetDefault("storage.cleanup_interval", "6h")
 
 	v.SetDefault("ai.prompts_dir", "prompts")
 	v.SetDefault("ai.memory.max_messages", 20)
@@ -434,8 +438,10 @@ func bindEnvVars(v *viper.Viper) {
 		"redis.addr":              "REDIS_ADDR",
 		"redis.password":          "REDIS_PASSWORD",
 		"redis.db":                "REDIS_DB",
-		"mcp.arammayhem.addr":     "MCP_ARAMMAYHEM_ADDR",
-		"mcp.arammayhem.endpoint": "MCP_ARAMMAYHEM_ENDPOINT",
+		"mcp.arammayhem.addr":       "MCP_ARAMMAYHEM_ADDR",
+		"mcp.arammayhem.endpoint":   "MCP_ARAMMAYHEM_ENDPOINT",
+		"storage.retention_days":    "STORAGE_RETENTION_DAYS",
+		"storage.cleanup_interval":  "STORAGE_CLEANUP_INTERVAL",
 		"log.level":               "LOG_LEVEL",
 		"log.format":              "LOG_FORMAT",
 		"log.output":              "LOG_OUTPUT",

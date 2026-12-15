@@ -17,6 +17,7 @@ import (
 	"assistant_ai/internal/pkg/storage"
 	"assistant_ai/internal/repo"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 )
 
 var (
@@ -171,6 +172,94 @@ func (s *FileService) LoadUserImages(ctx context.Context, userID string, imageID
 // MaxFileSizeBytes 返回单文件最大允许字节数（供 Handler 限制读取上限）。
 func (s *FileService) MaxFileSizeBytes() int64 {
 	return s.maxFileSizeBytes
+}
+
+// CleanupExpired 清理超过 retentionDays 天的历史原图（同时删除存储介质文件与 attachments 记录）。
+// retentionDays <= 0 时不执行清理（永久保留）。
+func (s *FileService) CleanupExpired(ctx context.Context, retentionDays int) (int, error) {
+	if s == nil || s.repo == nil || s.store == nil || retentionDays <= 0 {
+		return 0, nil
+	}
+
+	cutoff := time.Now().Add(-time.Duration(retentionDays) * 24 * time.Hour)
+	const batchSize = 100
+	totalDeleted := 0
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return totalDeleted, err
+		}
+		expired, err := s.repo.ListExpired(ctx, cutoff, batchSize)
+		if err != nil {
+			return totalDeleted, fmt.Errorf("list expired attachments failed: %w", err)
+		}
+		if len(expired) == 0 {
+			break
+		}
+
+		deletedIDs := make([]string, 0, len(expired))
+		for _, att := range expired {
+			if delErr := s.store.Delete(ctx, att.StorageKey); delErr != nil {
+				// 单个文件删除失败不阻断本批次其余文件清理
+				continue
+			}
+			deletedIDs = append(deletedIDs, att.ID)
+		}
+		if len(deletedIDs) == 0 {
+			break
+		}
+		if err := s.repo.DeleteByIDs(ctx, deletedIDs); err != nil {
+			return totalDeleted, fmt.Errorf("delete expired attachment rows failed: %w", err)
+		}
+		totalDeleted += len(deletedIDs)
+		if len(expired) < batchSize {
+			break
+		}
+	}
+	return totalDeleted, nil
+}
+
+// StartCleanupWorker 启动后台过期原图定期清理任务，随 ctx 取消优雅退出。
+func (s *FileService) StartCleanupWorker(ctx context.Context, retentionDays int, interval time.Duration, log *zap.Logger) {
+	if s == nil || retentionDays <= 0 {
+		return
+	}
+	if log == nil {
+		log = zap.L()
+	}
+	if interval <= 0 {
+		interval = 6 * time.Hour
+	}
+
+	runOnce := func() {
+		runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		n, err := s.CleanupExpired(runCtx, retentionDays)
+		if err != nil {
+			log.Warn("cleanup expired attachments failed", zap.Error(err))
+			return
+		}
+		if n > 0 {
+			log.Info("expired attachments cleaned up",
+				zap.Int("deleted_count", n),
+				zap.Int("retention_days", retentionDays),
+			)
+		}
+	}
+
+	go func() {
+		runOnce()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				runOnce()
+			}
+		}
+	}()
 }
 
 func dedupeNonEmpty(ids []string) []string {
