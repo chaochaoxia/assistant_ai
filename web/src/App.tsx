@@ -192,7 +192,7 @@ export default function App() {
                 )}
               </div>
               <div className="hidden text-[11px] text-slate-400 lg:block">
-                混合 RAG 知识库 + 实时版本数据图文攻略
+                实时版本数据 + 专属图文攻略引擎
               </div>
             </div>
           </div>
@@ -241,9 +241,9 @@ export default function App() {
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             {health && (
               <div className="hidden items-center gap-1.5 xl:flex">
-                <StatusDot label="PG" status={health.database} />
-                <StatusDot label="Redis" status={health.redis} />
-                <StatusDot label="MCP" status={health.mcp} />
+                <StatusDot label="知识库" status={health.database} />
+                <StatusDot label="高速缓存" status={health.redis} />
+                <StatusDot label="实时榜单" status={health.mcp} />
               </div>
             )}
 

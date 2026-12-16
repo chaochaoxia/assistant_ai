@@ -105,7 +105,7 @@ export function ChampionGuideView({
           </div>
           {catalog.raw.patch && (
             <span className="rounded-lg border border-[#c8aa6e]/35 bg-[#c8aa6e]/10 px-2.5 py-1 text-xs font-semibold text-[#c8aa6e]">
-              Patch {catalog.raw.patch}
+              版本 {catalog.raw.patch}
             </span>
           )}
         </div>
@@ -195,10 +195,10 @@ export function ChampionGuideView({
         <div className="hex-card flex flex-col items-center justify-center rounded-2xl py-16 text-center">
           <Loader2 className="h-8 w-8 animate-spin text-[#0ac8b9]" />
           <div className="mt-3 text-sm font-semibold text-[#f0e6d2]">
-            正在结合实时版本数据与 RAG 知识库构建「{champion}」攻略...
+            正在结合实时版本数据与攻略库生成「{champion}」攻略...
           </div>
           <div className="mt-1 text-xs text-slate-400">
-            已接收结构化流数据 {progressChars} 字符，完成后自动渲染图文卡片
+            正在整理海克斯与出装方案（已生成 {progressChars} 字），完成后自动呈现图文卡片
           </div>
         </div>
       )}

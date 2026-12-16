@@ -192,7 +192,7 @@ export function KnowledgeModal({
       setBanner({
         type: 'ok',
         text: saved.is_active
-          ? `大版本 ${saved.version} 已保存并实时热生效（前端标题、赛季机制与全部提示词已同步切换）`
+          ? `大版本 ${saved.version} 已保存并立即生效`
           : `大版本 ${saved.version} 草稿已保存`,
       })
       await loadSeasons()
@@ -212,7 +212,7 @@ export function KnowledgeModal({
       onSeasonUpdated(activated)
       setBanner({
         type: 'ok',
-        text: `已热切换到大版本 ${activated.version}（${activated.app_title}），前后端与提示词即时生效`,
+        text: `已切换到大版本 ${activated.version}（${activated.app_title}）`,
       })
       await loadSeasons()
       fillSeasonForm(activated)
@@ -252,7 +252,7 @@ export function KnowledgeModal({
       const res = await api.syncPatch()
       setBanner({
         type: 'ok',
-        text: `版本同步完成：当前线上 Patch ${res.patch}，淘汰旧版本动态文档 ${res.stale_marked} 条`,
+        text: `版本同步完成：当前游戏版本 ${res.patch}，已清理旧版本过期攻略 ${res.stale_marked} 条`,
       })
       onPatchSynced()
       void loadDocs()
@@ -290,7 +290,7 @@ export function KnowledgeModal({
       setNoteTitle('')
       setNoteContent('')
       setShowAdd(false)
-      setBanner({ type: 'ok', text: '文档已切分向量化并写入本地 pgvector 知识库' })
+      setBanner({ type: 'ok', text: '笔记已保存并同步到攻略知识库' })
       void loadDocs()
     } catch (err) {
       setBanner({ type: 'err', text: err instanceof Error ? err.message : '导入失败' })
@@ -407,7 +407,7 @@ export function KnowledgeModal({
               <div className="rounded-xl border border-[#c8aa6e]/25 bg-[#081222] p-3.5">
                 <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[#c8aa6e]">
-                    已配置大版本（修改或切换后，前端标题、赛季机制与 6 份提示词即时热生效）
+                    已配置大版本（修改或切换后，页面标题、赛季机制与攻略规则即时生效）
                   </span>
                   <button
                     type="button"
@@ -513,7 +513,7 @@ export function KnowledgeModal({
                     />
                   </div>
                   <div>
-                    <label className="mb-1 block text-[#c8aa6e]">机制总述（注入提示词角色设定）</label>
+                    <label className="mb-1 block text-[#c8aa6e]">机制简介（用于攻略与对话分析）</label>
                     <input
                       value={editMechDesc}
                       onChange={(e) => setEditMechDesc(e.target.value)}
@@ -538,7 +538,7 @@ export function KnowledgeModal({
                   </div>
                   <div>
                     <label className="mb-1 block text-[#c8aa6e]">
-                      机制外号/别名映射（每行「别名=标准名」，同步拦截器词典）
+                      机制简称/外号映射（每行「别名=标准名」）
                     </label>
                     <textarea
                       rows={4}
@@ -552,7 +552,7 @@ export function KnowledgeModal({
 
                 <div>
                   <label className="mb-1 block text-[#c8aa6e]">
-                    当前版本已移除海克斯避坑清单（顿号 / 逗号 / 换行分隔，自动注入防幻觉提示词）
+                    当前版本已移除海克斯避坑清单（顿号 / 逗号 / 换行分隔）
                   </label>
                   <input
                     value={editRemoved}
@@ -564,7 +564,7 @@ export function KnowledgeModal({
 
                 <div>
                   <label className="mb-1 block text-[#c8aa6e]">
-                    赛季特别提示词规则（可选，自动追加到所有攻略与对话 System Prompt）
+                    赛季特别攻略规则（可选，自动生效于全部攻略与对话回答）
                   </label>
                   <textarea
                     rows={2}
@@ -637,74 +637,74 @@ export function KnowledgeModal({
                 value={noteContent}
                 onChange={(e) => setNoteContent(e.target.value)}
                 rows={4}
-                placeholder="支持 Markdown 标题分段（## / ###）..."
-                className="w-full rounded-lg border border-white/10 bg-[#0e1b30] p-3 text-xs text-[#f0e6d2] outline-none focus:border-[#0ac8b9]"
-              />
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowAdd(false)}
-                  className="rounded-lg px-3 py-1.5 text-xs text-slate-400 hover:text-white"
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => void handleIngest()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0ac8b9] px-4 py-1.5 text-xs font-bold text-[#04101c] disabled:opacity-50"
-                >
-                  {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  向量化入库
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* 混合检索调试 */}
-          <div className="rounded-xl border border-white/10 bg-[#081222] p-3.5">
-            <div className="mb-2 text-xs font-semibold text-[#c8aa6e]">
-              混合检索调试（pgvector 语义 + pg_trgm 关键词 RRF）
-            </div>
-            <div className="flex gap-2">
-              <input
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void handleSearch()
-                }}
-                placeholder="输入专有名词测试召回（如：装甲冲击 秘术冲拳）"
-                className="flex-1 rounded-lg border border-white/10 bg-[#0e1b30] px-3 py-2 text-xs text-[#f0e6d2] outline-none focus:border-[#0ac8b9]"
-              />
-              <button
-                type="button"
-                disabled={searching}
-                onClick={() => void handleSearch()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#0ac8b9]/50 bg-[#0ac8b9]/15 px-3.5 py-2 text-xs font-semibold text-[#5eead4]"
-              >
-                {searching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
-                检索
-              </button>
-            </div>
-            {searchHits.length > 0 && (
-              <div className="mt-3 space-y-2">
-                {searchHits.map((ch) => (
-                  <div
-                    key={ch.id}
-                    className="rounded-lg border border-white/5 bg-[#0e1b30] p-2.5 text-xs"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-[#f0e6d2]">{ch.heading}</span>
-                      <span className="font-mono text-[11px] text-[#0ac8b9]">
-                        score {ch.score.toFixed(3)}
-                      </span>
-                    </div>
-                    <p className="mt-1 line-clamp-2 text-slate-400">{ch.content}</p>
+                    placeholder="输入你的大乱斗攻略或套路笔记（支持分段标题）..."
+                    className="w-full rounded-lg border border-white/10 bg-[#0e1b30] p-3 text-xs text-[#f0e6d2] outline-none focus:border-[#0ac8b9]"
+                  />
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowAdd(false)}
+                      className="rounded-lg px-3 py-1.5 text-xs text-slate-400 hover:text-white"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => void handleIngest()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#0ac8b9] px-4 py-1.5 text-xs font-bold text-[#04101c] disabled:opacity-50"
+                    >
+                      {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      保存入库
+                    </button>
                   </div>
-                ))}
+                </div>
+              )}
+
+              {/* 知识库快速检索 */}
+              <div className="rounded-xl border border-white/10 bg-[#081222] p-3.5">
+                <div className="mb-2 text-xs font-semibold text-[#c8aa6e]">
+                  知识库快速检索
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void handleSearch()
+                    }}
+                    placeholder="搜索海克斯、装备或攻略笔记（如：装甲冲击 秘术冲拳）"
+                    className="flex-1 rounded-lg border border-white/10 bg-[#0e1b30] px-3 py-2 text-xs text-[#f0e6d2] outline-none focus:border-[#0ac8b9]"
+                  />
+                  <button
+                    type="button"
+                    disabled={searching}
+                    onClick={() => void handleSearch()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#0ac8b9]/50 bg-[#0ac8b9]/15 px-3.5 py-2 text-xs font-semibold text-[#5eead4]"
+                  >
+                    {searching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Search className="h-3.5 w-3.5" />}
+                    搜索
+                  </button>
+                </div>
+                {searchHits.length > 0 && (
+                  <div className="mt-3 space-y-2">
+                    {searchHits.map((ch) => (
+                      <div
+                        key={ch.id}
+                        className="rounded-lg border border-white/5 bg-[#0e1b30] p-2.5 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-[#f0e6d2]">{ch.heading}</span>
+                          <span className="font-mono text-[11px] text-[#0ac8b9]">
+                            相关度 {Math.round(Math.min(1, Math.max(0, ch.score)) * 100)}%
+                          </span>
+                        </div>
+                        <p className="mt-1 line-clamp-2 text-slate-400">{ch.content}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
-            )}
-          </div>
 
           {/* 文档列表 */}
           <div>
@@ -748,11 +748,11 @@ export function KnowledgeModal({
                               : 'bg-rose-500/20 text-rose-300'
                           }`}
                         >
-                          {doc.status}
+                          {doc.status === 'ready' ? '已生效' : doc.status}
                         </span>
                       </div>
                       <div className="mt-1 text-[11px] text-slate-400">
-                        分块数：{doc.chunk_count} · 权限：{doc.visibility}
+                        段落数：{doc.chunk_count} · {doc.visibility === 'public' ? '公开' : '仅自己可见'}
                       </div>
                     </div>
                     {doc.visibility === 'private' && (
