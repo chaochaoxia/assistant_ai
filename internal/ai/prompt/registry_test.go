@@ -228,4 +228,31 @@ func TestParseJSONAutoRepair(t *testing.T) {
 	if g3.Builds.HighWinrate.Name != "AP爆发流" || g3.Builds.HighWinrate.Boots != "法师之靴 / 水银之靴" || g3.Builds.FunBuild.Name != "半肉不死流" {
 		t.Errorf("unexpected flexible parsed guide: %+v", g3.Builds)
 	}
+
+	// 场景4：绝不能把内部子对象 `{"tier":"prismatic",...}` 误当作空壳 ChampionGuideOutput 放行
+	hollowSubObj := `[{"tier":"prismatic","augments":[{"name":"虚幻武器"}]},{"tier":"gold","augments":[]}]`
+	if _, err := ParseJSON[ChampionGuideOutput](hollowSubObj); err == nil {
+		t.Fatalf("expected ParseJSON to reject hollow sub-object with empty champion_name")
+	}
+
+	// 场景5：模型把 priority_augments 输出为按 tier 分组的数组时自动归位
+	arrayTiers := `{
+		"champion_name": "时间刺客·艾克",
+		"tier": "T0",
+		"summary": "高频三环爆发",
+		"priority_augments": [
+			{"tier": "prismatic", "augments": [{"name": "虚幻武器", "priority": "S", "reason": "单技能触发三环"}]},
+			{"tier": "gold", "augments": [{"name": "神射法师", "priority": "S", "reason": "追加技能伤害"}]}
+		],
+		"augment_combos": [],
+		"builds": {"high_winrate": {"name": "AP爆发流", "core_items": ["巫妖之祸"]}, "fun_build": {}},
+		"uncertain_notes": []
+	}`
+	g4, err := ParseJSON[ChampionGuideOutput](arrayTiers)
+	if err != nil {
+		t.Fatalf("expected ParseJSON to tolerate array priority_augments, got: %v", err)
+	}
+	if len(g4.PriorityAugments.Prismatic) != 1 || g4.PriorityAugments.Prismatic[0].Name != "虚幻武器" || len(g4.PriorityAugments.Gold) != 1 {
+		t.Errorf("unexpected parsed priority_augments: %+v", g4.PriorityAugments)
+	}
 }

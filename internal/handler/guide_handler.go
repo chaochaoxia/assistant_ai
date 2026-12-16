@@ -253,6 +253,21 @@ func (h *GuideHandler) writeStructuredStream(
 			zap.String("raw_preview", previewRaw(raw, 200)),
 			zap.String("raw_tail", tailRaw(raw, 300)),
 		)
+		// 非长度截断导致的偶发模型 JSON 格式漂移：静默重试一次同步生成，尽量无感恢复
+		if finishReason != "length" && session.Retry != nil && c.Request.Context().Err() == nil {
+			log.Info("retrying structured json generation silently after parse failure")
+			if retried, retryUsage, retryErr := session.Retry(c.Request.Context()); retryErr == nil && retried != nil {
+				parsed = retried
+				if retryUsage != nil {
+					usage = retryUsage
+				}
+				err = nil
+			} else if retryErr != nil {
+				log.Warn("silent retry for structured json also failed", zap.Error(retryErr))
+			}
+		}
+	}
+	if err != nil {
 		errMsg := "model output is not valid structured json: " + err.Error()
 		if finishReason == "length" {
 			errMsg = "model output truncated by max_tokens before completing json (consider increasing max_tokens or disabling enable_thinking)"

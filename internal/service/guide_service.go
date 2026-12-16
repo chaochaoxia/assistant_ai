@@ -104,9 +104,10 @@ func NewGuideService(chatModel einoModel.BaseChatModel, prompts *prompt.Registry
 	return svc
 }
 
-// StreamGuideSession 封装攻略流式输出与可选的会话落库回调。
+// StreamGuideSession 封装攻略流式输出、可选自动重试兜底与会话落库回调。
 type StreamGuideSession struct {
 	Stream *schema.StreamReader[*schema.Message]
+	Retry  func(ctx context.Context) (any, *schema.TokenUsage, error)
 	Save   func(ctx context.Context, parsed any, usage *schema.TokenUsage) error
 }
 
@@ -206,7 +207,26 @@ func (s *GuideService) StreamChampionGuide(
 			return s.saveGuideExchange(saveCtx, conv, userSummary, input.Champion, nil, parsed, usage)
 		}
 	}
-	return &StreamGuideSession{Stream: sr, Save: saveFn}, nil
+	retryFn := func(retryCtx context.Context) (any, *schema.TokenUsage, error) {
+		retryMsgs := append(append([]*schema.Message(nil), msgs...), schema.UserMessage(
+			"请严格重新输出完整的单个合法 JSON 对象（必须包含 champion_name、tier、summary、priority_augments、augment_combos、builds、uncertain_notes），不要省略外层对象也不要输出 Markdown 围栏。",
+		))
+		rCtx := s.withModelCallbacks(retryCtx, s.chatModel, prompt.TemplateIDChampionGuide)
+		resp, rErr := s.chatModel.Generate(rCtx, retryMsgs)
+		if rErr != nil {
+			return nil, nil, rErr
+		}
+		parsed, pErr := prompt.ParseJSON[prompt.ChampionGuideOutput](resp.Content)
+		if pErr != nil {
+			return nil, nil, pErr
+		}
+		var u *schema.TokenUsage
+		if resp.ResponseMeta != nil {
+			u = resp.ResponseMeta.Usage
+		}
+		return parsed, u, nil
+	}
+	return &StreamGuideSession{Stream: sr, Retry: retryFn, Save: saveFn}, nil
 }
 
 // PickAugment 同步生成局内海克斯三选一极速决策结构化 JSON；支持纯文本或局内截图（imageIDs），并可落库到指定会话。
@@ -281,7 +301,26 @@ func (s *GuideService) StreamPickAugment(
 			return s.saveGuideExchange(saveCtx, conv, userSummary, champ, loadedImages, parsed, usage)
 		}
 	}
-	return &StreamGuideSession{Stream: sr, Save: saveFn}, nil
+	retryFn := func(retryCtx context.Context) (any, *schema.TokenUsage, error) {
+		retryMsgs := append(append([]*schema.Message(nil), msgs...), schema.UserMessage(
+			"请严格重新输出完整的单个合法 JSON 对象（必须包含 champion_name、tier、best_pick、ranking、one_line_verdict、should_reroll、options_analysis、next_items），不要输出 Markdown 围栏。",
+		))
+		rCtx := s.withModelCallbacks(retryCtx, targetModel, prompt.TemplateIDAugmentPick)
+		resp, rErr := targetModel.Generate(rCtx, retryMsgs)
+		if rErr != nil {
+			return nil, nil, rErr
+		}
+		parsed, pErr := prompt.ParseJSON[prompt.AugmentPickOutput](resp.Content)
+		if pErr != nil {
+			return nil, nil, pErr
+		}
+		var u *schema.TokenUsage
+		if resp.ResponseMeta != nil {
+			u = resp.ResponseMeta.Usage
+		}
+		return parsed, u, nil
+	}
+	return &StreamGuideSession{Stream: sr, Retry: retryFn, Save: saveFn}, nil
 }
 
 func (s *GuideService) prepareAugmentPick(

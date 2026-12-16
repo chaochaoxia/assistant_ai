@@ -229,6 +229,82 @@ type PriorityAugmentTiers struct {
 	Silver    []PriorityAugment `json:"silver"`
 }
 
+// UnmarshalJSON 兼容模型偶发把 priority_augments 输出成数组（按 tier/rarity 分组或扁平列表）的情况。
+func (p *PriorityAugmentTiers) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+
+	type rawTiers struct {
+		Prismatic []PriorityAugment `json:"prismatic"`
+		Gold      []PriorityAugment `json:"gold"`
+		Silver    []PriorityAugment `json:"silver"`
+	}
+
+	if trimmed[0] == '{' {
+		var obj rawTiers
+		if err := json.Unmarshal(trimmed, &obj); err != nil {
+			return err
+		}
+		p.Prismatic = obj.Prismatic
+		p.Gold = obj.Gold
+		p.Silver = obj.Silver
+		return nil
+	}
+
+	if trimmed[0] == '[' {
+		var elems []json.RawMessage
+		if err := json.Unmarshal(trimmed, &elems); err != nil {
+			return err
+		}
+		for _, el := range elems {
+			var group struct {
+				Tier     string            `json:"tier"`
+				Rarity   string            `json:"rarity"`
+				Name     string            `json:"name"`
+				Priority string            `json:"priority"`
+				Reason   string            `json:"reason"`
+				Augments []PriorityAugment `json:"augments"`
+				Items    []PriorityAugment `json:"items"`
+			}
+			if err := json.Unmarshal(el, &group); err != nil {
+				continue
+			}
+			bucket := strings.ToLower(strings.TrimSpace(group.Tier))
+			if bucket == "" {
+				bucket = strings.ToLower(strings.TrimSpace(group.Rarity))
+			}
+
+			var list []PriorityAugment
+			if len(group.Augments) > 0 {
+				list = group.Augments
+			} else if len(group.Items) > 0 {
+				list = group.Items
+			} else if strings.TrimSpace(group.Name) != "" {
+				list = []PriorityAugment{{
+					Name:     group.Name,
+					Priority: group.Priority,
+					Reason:   group.Reason,
+				}}
+			}
+			if len(list) == 0 {
+				continue
+			}
+			switch {
+			case strings.Contains(bucket, "prismatic") || strings.Contains(bucket, "棱彩"):
+				p.Prismatic = append(p.Prismatic, list...)
+			case strings.Contains(bucket, "gold") || strings.Contains(bucket, "黄金") || strings.Contains(bucket, "金"):
+				p.Gold = append(p.Gold, list...)
+			default:
+				p.Silver = append(p.Silver, list...)
+			}
+		}
+		return nil
+	}
+	return fmt.Errorf("unexpected json token for priority_augments")
+}
+
 type PriorityAugment struct {
 	Name     string `json:"name"`
 	Priority string `json:"priority"`
@@ -498,33 +574,101 @@ type NextItemSuggestion struct {
 	Reason string `json:"reason"`
 }
 
+// Validatable 用于对解析出的结构化模型输出执行核心语义完整性校验，防止误解析内部片段返回空壳对象。
+type Validatable interface {
+	Validate() error
+}
+
+// Validate 校验单英雄攻略至少包含有效英雄名与核心海克斯/出装数据。
+func (g *ChampionGuideOutput) Validate() error {
+	if strings.TrimSpace(g.ChampionName) == "" {
+		return fmt.Errorf("missing champion_name in champion guide output")
+	}
+	hasAugments := len(g.PriorityAugments.Prismatic) > 0 ||
+		len(g.PriorityAugments.Gold) > 0 ||
+		len(g.PriorityAugments.Silver) > 0
+	hasBuild := strings.TrimSpace(g.Builds.HighWinrate.Name) != "" ||
+		len(g.Builds.HighWinrate.CoreItems) > 0 ||
+		len(g.AugmentCombos) > 0
+	if !hasAugments && !hasBuild {
+		return fmt.Errorf("empty champion guide payload (no priority_augments or builds)")
+	}
+	return nil
+}
+
+// Validate 校验海克斯三选一输出至少包含推荐首选。
+func (p *AugmentPickOutput) Validate() error {
+	if strings.TrimSpace(p.BestPick) == "" {
+		return fmt.Errorf("missing best_pick in augment pick output")
+	}
+	return nil
+}
+
+func validateParsed[T any](out *T) error {
+	if v, ok := any(out).(Validatable); ok {
+		return v.Validate()
+	}
+	return nil
+}
+
 // ParseJSON 将模型返回的文本安全解析为强类型结构：
 // 1. 兼容 ```json 代码块与前后多余文字；
-// 2. 自动修复大模型长 JSON 输出偶发的语法瑕疵（如提前多打了一个 `}` 导致 `invalid character ',' after top-level value`、尾逗号、重复输出两个对象、字符串内未转义换行等）。
+// 2. 自动修复大模型长 JSON 输出偶发的语法瑕疵（如根对象提前闭合、尾逗号、字符串内裸换行等）；
+// 3. 兼容模型外层多包一层 key（如 {"guide": {...}}）；
+// 4. 强制执行核心字段语义校验（Validate），杜绝误抓内部子对象返回空壳数据（如 champion_name="" 且 tier="prismatic"）。
 func ParseJSON[T any](raw string) (*T, error) {
 	cleaned := extractJSONPayload(raw)
-	var out T
-	firstErr := json.Unmarshal([]byte(cleaned), &out)
-	if firstErr == nil {
+
+	tryUnmarshal := func(candidate string) (*T, error) {
+		var out T
+		if err := json.Unmarshal([]byte(candidate), &out); err != nil {
+			return nil, err
+		}
+		if err := validateParsed(&out); err != nil {
+			// 尝试解包单层包装对象（例如 {"champion_guide": {...}} 或 {"data": {...}}）
+			if unwrapped, ok := unwrapSingleObject(candidate); ok {
+				var inner T
+				if uErr := json.Unmarshal(unwrapped, &inner); uErr == nil && validateParsed(&inner) == nil {
+					return &inner, nil
+				}
+			}
+			return nil, err
+		}
 		return &out, nil
 	}
 
-	// 二次修复：处理尾逗号、字符串内裸换行、根对象提前闭合（`}, "next_key":`）等常见模型 JSON 笔误
-	repaired := repairModelJSON(cleaned)
-	var outRepaired T
-	if err := json.Unmarshal([]byte(repaired), &outRepaired); err == nil {
-		return &outRepaired, nil
-	}
+	if parsed, firstErr := tryUnmarshal(cleaned); firstErr == nil {
+		return parsed, nil
+	} else {
+		// 二次修复：处理尾逗号、字符串内裸换行、根对象提前闭合（`}, "next_key":`）等常见模型 JSON 笔误
+		repaired := repairModelJSON(cleaned)
+		if parsed2, err2 := tryUnmarshal(repaired); err2 == nil {
+			return parsed2, nil
+		}
 
-	// 兜底：若模型在合法主 JSON 对象后面又拼了一个 `, {...}`，提取并解析首个完整顶层对象
-	if firstObj, ok := extractFirstTopLevelObject(repaired); ok {
-		var outFirst T
-		if err := json.Unmarshal([]byte(firstObj), &outFirst); err == nil {
-			return &outFirst, nil
+		// 兜底：若模型在合法主 JSON 对象后面又拼了一个 `, {...}`，仅当首个顶层对象通过语义校验时才采纳
+		if firstObj, ok := extractFirstTopLevelObject(repaired); ok {
+			if parsed3, err3 := tryUnmarshal(firstObj); err3 == nil {
+				return parsed3, nil
+			}
+		}
+
+		return nil, fmt.Errorf("parse model json output failed: %w", firstErr)
+	}
+}
+
+func unwrapSingleObject(candidate string) ([]byte, bool) {
+	var wrapper map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(candidate), &wrapper); err != nil || len(wrapper) != 1 {
+		return nil, false
+	}
+	for _, val := range wrapper {
+		trimmed := bytes.TrimSpace(val)
+		if len(trimmed) > 0 && trimmed[0] == '{' {
+			return trimmed, true
 		}
 	}
-
-	return nil, fmt.Errorf("parse model json output failed: %w", firstErr)
+	return nil, false
 }
 
 func extractJSONPayload(raw string) string {
