@@ -50,6 +50,7 @@ type RenameConversationRequest struct {
 type SendMessageRequest struct {
 	Content  string   `json:"content"`
 	ImageIDs []string `json:"image_ids"`
+	Model    string   `json:"model"` // 可选：前端动态切换抽象引擎 ID（chase-spark / chase-nova）
 	Stream   bool     `json:"stream"`
 }
 
@@ -195,7 +196,7 @@ func (h *ChatHandler) SendMessage(c *gin.Context) {
 	}
 
 	if req.Stream {
-		session, err := h.svc.StreamMessage(c.Request.Context(), userID, convID, req.Content, req.ImageIDs)
+		session, err := h.svc.StreamMessage(c.Request.Context(), userID, convID, req.Content, req.ImageIDs, req.Model)
 		if err != nil {
 			h.handleChatError(c, err)
 			return
@@ -204,7 +205,7 @@ func (h *ChatHandler) SendMessage(c *gin.Context) {
 		return
 	}
 
-	reply, err := h.svc.SendMessage(c.Request.Context(), userID, convID, req.Content, req.ImageIDs)
+	reply, err := h.svc.SendMessage(c.Request.Context(), userID, convID, req.Content, req.ImageIDs, req.Model)
 	if err != nil {
 		h.handleChatError(c, err)
 		return
@@ -304,6 +305,7 @@ func (h *ChatHandler) writeChatStream(c *gin.Context, session *service.StreamCha
 	doneMeta := map[string]any{
 		"done":       true,
 		"message_id": savedID,
+		"model":      session.Model,
 	}
 	if usage != nil {
 		doneMeta["usage"] = usage

@@ -45,7 +45,7 @@ func NewChatModel(ctx context.Context, cfg config.LLMConfig, opts ...Option) (mo
 		}
 	}
 
-	provider := strings.ToLower(strings.TrimSpace(cfg.Provider))
+	provider := config.NormalizeProviderName(cfg.Provider)
 	switch provider {
 	case "", "qwen", "openai", "deepseek", "openai-compatible":
 		modelCfg := &einoOpenAI.ChatModelConfig{
@@ -60,6 +60,10 @@ func NewChatModel(ctx context.Context, cfg config.LLMConfig, opts ...Option) (mo
 		}
 		if cfg.MaxTokens > 0 {
 			maxTokens := cfg.MaxTokens
+			// DeepSeek deepseek-chat 单次最大输出上限为 8192
+			if provider == "deepseek" && maxTokens > 8192 {
+				maxTokens = 8192
+			}
 			modelCfg.MaxTokens = &maxTokens
 		}
 		if opt.jsonObjectFormat {
@@ -67,9 +71,22 @@ func NewChatModel(ctx context.Context, cfg config.LLMConfig, opts ...Option) (mo
 				Type: einoOpenAI.ChatCompletionResponseFormatTypeJSONObject,
 			}
 		}
+		// 厂商专属思考模式开关：
+		// - 阿里云 Qwen 使用 enable_thinking: true/false
+		// - DeepSeek（如 deepseek-flash）使用 thinking: {"type": "disabled"|"enabled"}
 		if cfg.EnableThinking != nil {
-			modelCfg.ExtraFields = map[string]any{
-				"enable_thinking": *cfg.EnableThinking,
+			if supportsQwenEnableThinking(provider, cfg.BaseURL) {
+				modelCfg.ExtraFields = map[string]any{
+					"enable_thinking": *cfg.EnableThinking,
+				}
+			} else if provider == "deepseek" {
+				thinkType := "disabled"
+				if *cfg.EnableThinking {
+					thinkType = "enabled"
+				}
+				modelCfg.ExtraFields = map[string]any{
+					"thinking": map[string]any{"type": thinkType},
+				}
 			}
 		}
 
@@ -81,4 +98,12 @@ func NewChatModel(ctx context.Context, cfg config.LLMConfig, opts ...Option) (mo
 	default:
 		return nil, fmt.Errorf("unsupported llm provider %q", cfg.Provider)
 	}
+}
+
+func supportsQwenEnableThinking(provider, baseURL string) bool {
+	if provider == "qwen" {
+		return true
+	}
+	lb := strings.ToLower(baseURL)
+	return strings.Contains(lb, "aliyuncs.com") || strings.Contains(lb, "dashscope")
 }

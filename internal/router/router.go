@@ -28,6 +28,7 @@ type Dependencies struct {
 	AuthDisabled     bool   // 默认 false（开启鉴权）；对应配置 auth.enabled=false
 	DefaultUserID    string // AuthDisabled=true 且未传 Token/X-User-ID 时的默认调试用户 ID
 	PromptRegistry   *prompt.Registry
+	ModelCatalog     config.ModelCatalog
 	AuthHandler      *handler.AuthHandler
 	ChatHandler      *handler.ChatHandler
 	GuideHandler     *handler.GuideHandler
@@ -137,6 +138,9 @@ func New(deps Dependencies) *gin.Engine {
 			response.OK(c, deps.PromptRegistry.List())
 		})
 		v1.GET("/assets/catalog", assetHandler.GetCatalog)
+		v1.GET("/models", func(c *gin.Context) {
+			response.OK(c, deps.ModelCatalog)
+		})
 
 		authGroup := v1.Group("/auth")
 		{

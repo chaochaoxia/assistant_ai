@@ -85,15 +85,30 @@ ai:
     enable_optimizer: true      # 前置拦截器2：词典归一化 + 输入优化
     enable_llm_optimizer: true  # 启用轻量 LLM 语义改写 / 错别字纠错 / 槽位抽取
     timeout: 15s                # 前置 LLM 校验/优化单次超时（优化器超时自动降级到词典归一化）
+  providers:
+    qwen:
+      base_url: https://ws-9jcomzo91x5ob4hi.cn-beijing.maas.aliyuncs.com/compatible-mode/v1
+      api_key: ""             # 通过环境变量 AI_QWEN_API_KEY（或兼容 AI_LLM_API_KEY）注入
+      default_model: qwen4-max
+    deepseek:
+      base_url: https://api.deepseek.com/v1
+      api_key: ""             # 通过环境变量 AI_DEEPSEEK_API_KEY（或 DEEPSEEK_API_KEY）注入
+      default_model: deepseek-flash
   llm:
-    provider: qwen      # qwen | openai | deepseek | ...
-    base_url: https://ws-9jcomzo91x5ob4hi.cn-beijing.maas.aliyuncs.com/compatible-mode/v1
-    api_key: ""         # 通过环境变量 AI_LLM_API_KEY 注入
-    model: qwen4-max
+    provider: deepseek        # 实战对话默认模型（deepseek / qwen；前端聊天栏支持随时按轮次切换两者）
+    base_url: ""              # 留空则按 provider 自动匹配上方 providers 中的 base_url
+    api_key: ""               # 留空则按 provider 自动匹配对应环境变量密钥
+    model: ""                 # 留空则按 provider 自动使用 default_model（deepseek-flash / qwen4-max）
     temperature: 0.7
     max_tokens: 8192
-    enable_thinking: false # 结构化JSON与局内极速决策建议关闭思考模式；开启后建议保持较大 max_tokens
+    enable_thinking: false    # 关闭思考模式（Qwen 自动转 enable_thinking=false，DeepSeek 自动转 thinking.type=disabled）
     timeout: 120s
+  guide_llm:
+    provider: deepseek        # 英雄攻略与海克斯三选一默认使用 deepseek-flash
+    model: deepseek-flash
+  vision_llm:
+    provider: deepseek        # 多模态截图识别默认使用 deepseek-flash（对话中若用户显式选择 qwen4-max 则按用户选择执行）
+    model: deepseek-flash
   embedding:
     provider: ark
     base_url: https://ark.cn-beijing.volces.com/api/v3

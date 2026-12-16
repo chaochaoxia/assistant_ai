@@ -138,14 +138,51 @@ type LogConfig struct {
 }
 
 type AIConfig struct {
-	PromptsDir string          `mapstructure:"prompts_dir"`
-	Memory     MemoryConfig    `mapstructure:"memory"`
-	Pipeline   PipelineConfig  `mapstructure:"pipeline"`
-	LLM        LLMConfig       `mapstructure:"llm"`
-	FastLLM    LLMConfig       `mapstructure:"fast_llm"`   // 可选：专门用于前置校验/优化的快模型；留空则复用 LLM
-	VisionLLM  LLMConfig       `mapstructure:"vision_llm"` // 可选：多模态视觉模型；留空则复用 LLM（如 qwen4-max）
-	Embedding  EmbeddingConfig `mapstructure:"embedding"`
-	RAG        RAGConfig       `mapstructure:"rag"`
+	PromptsDir string                       `mapstructure:"prompts_dir"`
+	Memory     MemoryConfig                 `mapstructure:"memory"`
+	Pipeline   PipelineConfig               `mapstructure:"pipeline"`
+	Providers  map[string]LLMProviderConfig `mapstructure:"providers"`  // 多厂商预设（如 qwen / deepseek），按 provider 一键切换
+	LLM        LLMConfig                    `mapstructure:"llm"`        // 默认对话模型
+	GuideLLM   LLMConfig                    `mapstructure:"guide_llm"`  // 可选：英雄攻略与海克斯三选一默认模型（如 deepseek-flash）
+	FastLLM    LLMConfig                    `mapstructure:"fast_llm"`   // 可选：专门用于前置校验/优化的快模型；留空则复用 LLM
+	VisionLLM  LLMConfig                    `mapstructure:"vision_llm"` // 可选：多模态视觉默认模型（如 deepseek-flash）；留空则复用 LLM
+	Embedding  EmbeddingConfig              `mapstructure:"embedding"`
+	RAG        RAGConfig                    `mapstructure:"rag"`
+}
+
+// ModelOption 暴露给前端模型选择下拉框的完全脱敏元信息（不对外暴露任何厂商或底层模型名称）。
+type ModelOption struct {
+	ID             string `json:"id"`
+	Label          string `json:"label"`
+	SupportsVision bool   `json:"supports_vision"`
+	Description    string `json:"description"`
+}
+
+// ModelCatalog 描述当前后端已激活可用的模型列表及默认配置。
+type ModelCatalog struct {
+	DefaultChatModel  string        `json:"default_chat_model"`
+	DefaultGuideModel string        `json:"default_guide_model"`
+	VisionModel       string        `json:"vision_model"`
+	Models            []ModelOption `json:"models"`
+}
+
+// LLMProviderConfig 定义单个大模型厂商的公共连接参数（base_url / api_key / default_model）。
+type LLMProviderConfig struct {
+	BaseURL      string `mapstructure:"base_url"`
+	APIKey       string `mapstructure:"api_key"`
+	DefaultModel string `mapstructure:"default_model"`
+}
+
+// NormalizeProviderName 归一化常见厂商简写（如 ds -> deepseek）。
+func NormalizeProviderName(provider string) string {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "ds", "deepseek":
+		return "deepseek"
+	case "qwen", "dashscope", "aliyun":
+		return "qwen"
+	default:
+		return strings.ToLower(strings.TrimSpace(provider))
+	}
 }
 
 type RAGConfig struct {
@@ -169,21 +206,161 @@ type PipelineConfig struct {
 	Timeout            time.Duration `mapstructure:"timeout"`
 }
 
+// EffectiveLLM 解析主对话模型配置：支持仅切换 provider（如 qwen <-> deepseek/ds）即自动匹配对应厂商的 base_url、api_key 与默认模型。
+func (a AIConfig) EffectiveLLM() LLMConfig {
+	return a.resolveLLMConfig(a.LLM, LLMConfig{})
+}
+
+// EffectiveGuideLLM 解析英雄攻略与海克斯三选一默认模型配置（优先使用 ai.guide_llm，未单独配置时复用 EffectiveLLM）。
+func (a AIConfig) EffectiveGuideLLM() LLMConfig {
+	base := a.EffectiveLLM()
+	if strings.TrimSpace(a.GuideLLM.Provider) == "" && strings.TrimSpace(a.GuideLLM.Model) == "" {
+		return base
+	}
+	cfg := a.resolveLLMConfig(a.GuideLLM, base)
+	if cfg.Timeout <= 0 {
+		cfg.Timeout = base.Timeout
+	}
+	if cfg.MaxTokens <= 0 {
+		cfg.MaxTokens = base.MaxTokens
+	}
+	if cfg.EnableThinking == nil {
+		cfg.EnableThinking = base.EnableThinking
+	}
+	if cfg.Temperature <= 0 {
+		cfg.Temperature = base.Temperature
+	}
+	return cfg
+}
+
+// AvailableChatConfigs 返回所有已配置密钥、可供前端自由对话动态切换的厂商模型配置（保持固定展示顺序：deepseek 优先，其次 qwen，再其次其它）。
+func (a AIConfig) AvailableChatConfigs() []LLMConfig {
+	base := a.EffectiveLLM()
+	order := []string{"deepseek", "qwen"}
+	seen := make(map[string]struct{})
+	var out []LLMConfig
+
+	tryAdd := func(provider string) {
+		p := NormalizeProviderName(provider)
+		if p == "" {
+			return
+		}
+		if _, ok := seen[p]; ok {
+			return
+		}
+		raw := LLMConfig{
+			Provider:       p,
+			Temperature:    base.Temperature,
+			MaxTokens:      base.MaxTokens,
+			EnableThinking: base.EnableThinking,
+			Timeout:        base.Timeout,
+		}
+		resolved := a.resolveLLMConfig(raw, LLMConfig{})
+		if strings.TrimSpace(resolved.APIKey) == "" || strings.TrimSpace(resolved.BaseURL) == "" || strings.TrimSpace(resolved.Model) == "" {
+			return
+		}
+		seen[p] = struct{}{}
+		out = append(out, resolved)
+	}
+
+	for _, p := range order {
+		tryAdd(p)
+	}
+	for p := range a.Providers {
+		tryAdd(p)
+	}
+	// 确保主模型本身一定在列表里
+	if strings.TrimSpace(base.APIKey) != "" && strings.TrimSpace(base.Model) != "" {
+		if _, ok := seen[base.Provider]; !ok {
+			out = append(out, base)
+		}
+	}
+	return out
+}
+
+// ModelSupportsVision 判断指定厂商与模型是否原生支持多模态截图输入。
+func ModelSupportsVision(provider, model string) bool {
+	p := NormalizeProviderName(provider)
+	m := strings.ToLower(strings.TrimSpace(model))
+	switch p {
+	case "deepseek":
+		return strings.Contains(m, "flash") || strings.Contains(m, "vl") || strings.Contains(m, "vision")
+	case "qwen":
+		return true
+	default:
+		return strings.Contains(m, "vl") || strings.Contains(m, "vision") || strings.Contains(m, "flash")
+	}
+}
+
+// PublicModelAlias 将内部厂商/模型名映射为对外抽象引擎 ID 与展示名（仅后端内部路由感知真实模型）。
+func PublicModelAlias(provider, model string) (id string, label string) {
+	p := NormalizeProviderName(provider)
+	m := strings.ToLower(strings.TrimSpace(model))
+	switch {
+	case p == "deepseek" || strings.Contains(m, "deepseek") || m == "ds" || m == "chase-spark":
+		return "chase-spark", "Chase-Spark"
+	case p == "qwen" || strings.Contains(m, "qwen") || m == "chase-nova":
+		return "chase-nova", "Chase-Nova"
+	default:
+		if p != "" {
+			return "chase-" + p, "Chase-" + strings.ToUpper(p[:1]) + p[1:]
+		}
+		return "chase-spark", "Chase-Spark"
+	}
+}
+
+// PublicModelID 返回对外公开的抽象引擎 ID（chase-spark / chase-nova）。
+func PublicModelID(provider, model string) string {
+	id, _ := PublicModelAlias(provider, model)
+	return id
+}
+
+// BuildModelCatalog 构造暴露给前端 GET /api/v1/models 的抽象引擎目录（对外仅暴露 Chase-Spark / Chase-Nova，彻底隔离底层厂商与模型名）。
+func (a AIConfig) BuildModelCatalog() ModelCatalog {
+	chatCfg := a.EffectiveLLM()
+	guideCfg := a.EffectiveGuideLLM()
+	visionCfg := a.EffectiveVisionLLM()
+
+	cfgs := a.AvailableChatConfigs()
+	opts := make([]ModelOption, 0, len(cfgs))
+	for _, c := range cfgs {
+		id, label := PublicModelAlias(c.Provider, c.Model)
+		desc := "通用实战问答引擎"
+		supportsVision := ModelSupportsVision(c.Provider, c.Model)
+		switch id {
+		case "chase-spark":
+			if supportsVision {
+				desc = "极速响应，适合快速问答、攻略与截图识图"
+			} else {
+				desc = "极速响应，适合快速问答与攻略生成"
+			}
+		case "chase-nova":
+			desc = "旗舰综合，擅长复杂局势分析与截图识图"
+		}
+		opts = append(opts, ModelOption{
+			ID:             id,
+			Label:          label,
+			SupportsVision: supportsVision,
+			Description:    desc,
+		})
+	}
+	return ModelCatalog{
+		DefaultChatModel:  PublicModelID(chatCfg.Provider, chatCfg.Model),
+		DefaultGuideModel: PublicModelID(guideCfg.Provider, guideCfg.Model),
+		VisionModel:       PublicModelID(visionCfg.Provider, visionCfg.Model),
+		Models:            opts,
+	}
+}
+
 // EffectiveFastLLM 返回前置拦截器使用的模型配置（优先使用 fast_llm，未单独配置时复用主 LLM 并强制关闭思考模式）。
 func (a AIConfig) EffectiveFastLLM() LLMConfig {
 	disableThinking := false
-	cfg := a.LLM
-	if strings.TrimSpace(a.FastLLM.Model) != "" {
-		cfg = a.FastLLM
-		if strings.TrimSpace(cfg.APIKey) == "" {
-			cfg.APIKey = a.LLM.APIKey
-		}
-		if strings.TrimSpace(cfg.BaseURL) == "" {
-			cfg.BaseURL = a.LLM.BaseURL
-		}
-		if strings.TrimSpace(cfg.Provider) == "" {
-			cfg.Provider = a.LLM.Provider
-		}
+	base := a.EffectiveLLM()
+	var cfg LLMConfig
+	if strings.TrimSpace(a.FastLLM.Model) != "" || strings.TrimSpace(a.FastLLM.Provider) != "" {
+		cfg = a.resolveLLMConfig(a.FastLLM, base)
+	} else {
+		cfg = base
 	}
 	cfg.EnableThinking = &disableThinking
 	cfg.Temperature = 0.1
@@ -196,31 +373,106 @@ func (a AIConfig) EffectiveFastLLM() LLMConfig {
 	return cfg
 }
 
-// EffectiveVisionLLM 返回多模态视觉模型配置（未单独配置 vision_llm 时自动复用主 LLM）。
+// EffectiveVisionLLM 返回多模态视觉默认模型配置（默认 deepseek-flash；未单独配置 vision_llm 时自动复用主 LLM）。
 func (a AIConfig) EffectiveVisionLLM() LLMConfig {
-	cfg := a.LLM
-	if strings.TrimSpace(a.VisionLLM.Model) != "" {
-		cfg = a.VisionLLM
+	base := a.EffectiveLLM()
+	if strings.TrimSpace(a.VisionLLM.Model) == "" && strings.TrimSpace(a.VisionLLM.Provider) == "" {
+		return base
+	}
+	cfg := a.resolveLLMConfig(a.VisionLLM, base)
+	if cfg.Timeout <= 0 {
+		cfg.Timeout = base.Timeout
+	}
+	if cfg.MaxTokens <= 0 {
+		cfg.MaxTokens = base.MaxTokens
+	}
+	if cfg.EnableThinking == nil {
+		cfg.EnableThinking = base.EnableThinking
+	}
+	if cfg.Temperature <= 0 {
+		cfg.Temperature = base.Temperature
+	}
+	return cfg
+}
+
+func (a AIConfig) resolveLLMConfig(raw, fallback LLMConfig) LLMConfig {
+	cfg := raw
+	cfg.Provider = NormalizeProviderName(cfg.Provider)
+	if cfg.Provider == "" {
+		cfg.Provider = NormalizeProviderName(fallback.Provider)
+	}
+
+	if prof, ok := a.lookupProvider(cfg.Provider); ok {
+		if strings.TrimSpace(cfg.BaseURL) == "" {
+			cfg.BaseURL = strings.TrimSpace(prof.BaseURL)
+		}
+		if strings.TrimSpace(cfg.Model) == "" {
+			cfg.Model = strings.TrimSpace(prof.DefaultModel)
+		}
+		// 若当前 key 为空，或与其它厂商预设 key 冲突（如旧环境变量 AI_LLM_API_KEY 存着 qwen 密钥但切到了 deepseek），优先使用当前厂商密钥
+		useProviderKey := strings.TrimSpace(cfg.APIKey) == "" || a.belongsToOtherProvider(cfg.Provider, cfg.APIKey)
+		if useProviderKey &&
+			strings.TrimSpace(prof.APIKey) != "" &&
+			(strings.TrimSpace(prof.BaseURL) == "" || strings.EqualFold(strings.TrimSpace(cfg.BaseURL), strings.TrimSpace(prof.BaseURL))) {
+			cfg.APIKey = strings.TrimSpace(prof.APIKey)
+		}
+	}
+
+	// 同厂商回退继承 fallback（如 vision_llm / fast_llm 复用主 LLM 密钥与地址）
+	if fallback.Provider != "" && (cfg.Provider == "" || cfg.Provider == NormalizeProviderName(fallback.Provider)) {
 		if strings.TrimSpace(cfg.APIKey) == "" {
-			cfg.APIKey = a.LLM.APIKey
+			cfg.APIKey = fallback.APIKey
 		}
 		if strings.TrimSpace(cfg.BaseURL) == "" {
-			cfg.BaseURL = a.LLM.BaseURL
+			cfg.BaseURL = fallback.BaseURL
 		}
-		if strings.TrimSpace(cfg.Provider) == "" {
-			cfg.Provider = a.LLM.Provider
+		if strings.TrimSpace(cfg.Model) == "" {
+			cfg.Model = fallback.Model
 		}
-		if cfg.Timeout <= 0 {
-			cfg.Timeout = a.LLM.Timeout
+	}
+
+	// 兼容旧版单密钥环境变量 AI_LLM_API_KEY（仅当目标是主配置同厂商时生效）
+	if strings.TrimSpace(cfg.APIKey) == "" && cfg.Provider == NormalizeProviderName(a.LLM.Provider) {
+		cfg.APIKey = strings.TrimSpace(a.LLM.APIKey)
+	}
+	// DeepSeek 兜底默认地址与模型（防止只配了 AI_LLM_PROVIDER=deepseek 和 AI_DEEPSEEK_API_KEY）
+	if cfg.Provider == "deepseek" {
+		if strings.TrimSpace(cfg.BaseURL) == "" {
+			cfg.BaseURL = "https://api.deepseek.com/v1"
 		}
-		if cfg.MaxTokens <= 0 {
-			cfg.MaxTokens = a.LLM.MaxTokens
-		}
-		if cfg.EnableThinking == nil {
-			cfg.EnableThinking = a.LLM.EnableThinking
+		if strings.TrimSpace(cfg.Model) == "" {
+			cfg.Model = "deepseek-flash"
 		}
 	}
 	return cfg
+}
+
+func (a AIConfig) lookupProvider(name string) (LLMProviderConfig, bool) {
+	if len(a.Providers) == 0 || name == "" {
+		return LLMProviderConfig{}, false
+	}
+	if prof, ok := a.Providers[name]; ok {
+		return prof, true
+	}
+	for k, prof := range a.Providers {
+		if NormalizeProviderName(k) == name {
+			return prof, true
+		}
+	}
+	return LLMProviderConfig{}, false
+}
+
+func (a AIConfig) belongsToOtherProvider(targetProvider, apiKey string) bool {
+	apiKey = strings.TrimSpace(apiKey)
+	if apiKey == "" {
+		return false
+	}
+	for k, prof := range a.Providers {
+		if NormalizeProviderName(k) != targetProvider && strings.TrimSpace(prof.APIKey) == apiKey {
+			return true
+		}
+	}
+	return false
 }
 
 type LLMConfig struct {
@@ -283,16 +535,17 @@ func Load(configPath ...string) (*Config, error) {
 	return &cfg, nil
 }
 
-// ValidateLLM 校验 LLM 最小必需配置。
+// ValidateLLM 校验 LLM 最小必需配置（基于解析后的 EffectiveLLM）。
 func (c *Config) ValidateLLM() error {
+	llmCfg := c.AI.EffectiveLLM()
 	var missing []string
-	if strings.TrimSpace(c.AI.LLM.APIKey) == "" {
-		missing = append(missing, "ai.llm.api_key (env: AI_LLM_API_KEY)")
+	if strings.TrimSpace(llmCfg.APIKey) == "" {
+		missing = append(missing, "ai.llm.api_key (env: AI_LLM_API_KEY / AI_QWEN_API_KEY / AI_DEEPSEEK_API_KEY)")
 	}
-	if strings.TrimSpace(c.AI.LLM.BaseURL) == "" {
+	if strings.TrimSpace(llmCfg.BaseURL) == "" {
 		missing = append(missing, "ai.llm.base_url (env: AI_LLM_BASE_URL)")
 	}
-	if strings.TrimSpace(c.AI.LLM.Model) == "" {
+	if strings.TrimSpace(llmCfg.Model) == "" {
 		missing = append(missing, "ai.llm.model (env: AI_LLM_MODEL)")
 	}
 	if len(missing) > 0 {
@@ -446,11 +699,28 @@ func bindEnvVars(v *viper.Viper) {
 		"log.format":              "LOG_FORMAT",
 		"log.output":              "LOG_OUTPUT",
 		"ai.prompts_dir":          "AI_PROMPTS_DIR",
-		"ai.llm.provider":         "AI_LLM_PROVIDER",
-		"ai.llm.base_url":         "AI_LLM_BASE_URL",
-		"ai.llm.api_key":          "AI_LLM_API_KEY",
-		"ai.llm.model":            "AI_LLM_MODEL",
-		"ai.llm.enable_thinking":  "AI_LLM_ENABLE_THINKING",
+		"ai.llm.provider":                     "AI_LLM_PROVIDER",
+		"ai.llm.base_url":                     "AI_LLM_BASE_URL",
+		"ai.llm.api_key":                      "AI_LLM_API_KEY",
+		"ai.llm.model":                        "AI_LLM_MODEL",
+		"ai.llm.enable_thinking":              "AI_LLM_ENABLE_THINKING",
+		"ai.guide_llm.provider":               "AI_GUIDE_LLM_PROVIDER",
+		"ai.guide_llm.model":                  "AI_GUIDE_LLM_MODEL",
+		"ai.guide_llm.api_key":                "AI_GUIDE_LLM_API_KEY",
+		"ai.providers.qwen.base_url":          "AI_QWEN_BASE_URL",
+		"ai.providers.qwen.api_key":           "AI_QWEN_API_KEY",
+		"ai.providers.qwen.default_model":     "AI_QWEN_MODEL",
+		"ai.providers.deepseek.base_url":      "AI_DEEPSEEK_BASE_URL",
+		"ai.providers.deepseek.api_key":       "AI_DEEPSEEK_API_KEY",
+		"ai.providers.deepseek.default_model": "AI_DEEPSEEK_MODEL",
+		"ai.fast_llm.provider":                "AI_FAST_LLM_PROVIDER",
+		"ai.fast_llm.base_url":                "AI_FAST_LLM_BASE_URL",
+		"ai.fast_llm.api_key":                 "AI_FAST_LLM_API_KEY",
+		"ai.fast_llm.model":                   "AI_FAST_LLM_MODEL",
+		"ai.vision_llm.provider":              "AI_VISION_LLM_PROVIDER",
+		"ai.vision_llm.base_url":              "AI_VISION_LLM_BASE_URL",
+		"ai.vision_llm.api_key":               "AI_VISION_LLM_API_KEY",
+		"ai.vision_llm.model":                 "AI_VISION_LLM_MODEL",
 		"ai.embedding.provider":   "AI_EMBEDDING_PROVIDER",
 		"ai.embedding.base_url":   "AI_EMBEDDING_BASE_URL",
 		"ai.embedding.api_key":    "AI_EMBEDDING_API_KEY",
@@ -460,6 +730,8 @@ func bindEnvVars(v *viper.Viper) {
 	for key, envKey := range bindings {
 		_ = v.BindEnv(key, envKey)
 	}
+	// 同时兼容通用 DEEPSEEK_API_KEY 环境变量名
+	_ = v.BindEnv("ai.providers.deepseek.api_key", "AI_DEEPSEEK_API_KEY", "DEEPSEEK_API_KEY")
 }
 
 func resolveConfigPath(configPath ...string) string {

@@ -155,13 +155,18 @@ func main() {
 	}
 	log.Info("prompt templates loaded", zap.Int("count", len(promptReg.List())))
 
-	// 6. 初始化 Eino ChatModel（自由对话模型 + 攻略强制JSON模型 + 视觉模型 + 前置拦截器快模型）
+	// 6. 初始化 Eino ChatModel（多模型自由对话池 + 攻略默认 deepseek-flash JSON模型 + 视觉模型 + 前置拦截器快模型）
 	var (
 		chatModel       einoModel.ToolCallingChatModel
 		guideModel      einoModel.ToolCallingChatModel
 		visionModel     einoModel.ToolCallingChatModel
 		visionJSONModel einoModel.ToolCallingChatModel
 		fastModel       einoModel.ToolCallingChatModel
+		activeModelName string
+		guideModelName  string
+		visionModelName string
+		poolConfigs     []config.LLMConfig
+		poolModels      = make(map[string]einoModel.ToolCallingChatModel)
 	)
 	if err := cfg.ValidateLLM(); err != nil {
 		if strings.EqualFold(cfg.App.Env, "prod") {
@@ -169,11 +174,42 @@ func main() {
 		}
 		log.Warn("llm config incomplete in non-prod env; ai endpoints will return 503", zap.Error(err))
 	} else {
-		chatModel, err = llm.NewChatModel(context.Background(), cfg.AI.LLM)
+		llmCfg := cfg.AI.EffectiveLLM()
+		guideCfg := cfg.AI.EffectiveGuideLLM()
+		visionCfg := cfg.AI.EffectiveVisionLLM()
+		fastCfg := cfg.AI.EffectiveFastLLM()
+
+		activeModelName = config.PublicModelID(llmCfg.Provider, llmCfg.Model)
+		guideModelName = config.PublicModelID(guideCfg.Provider, guideCfg.Model)
+		visionModelName = config.PublicModelID(visionCfg.Provider, visionCfg.Model)
+
+		chatModel, err = llm.NewChatModel(context.Background(), llmCfg)
 		if err != nil {
 			log.Fatal("init eino chat model failed", zap.Error(err))
 		}
-		guideLLMCfg := cfg.AI.LLM
+		poolModels[strings.ToLower(llmCfg.Model)] = chatModel
+
+		// 初始化前端可动态切换的多模型对话池（如 deepseek-flash + qwen4-max）
+		poolConfigs = cfg.AI.AvailableChatConfigs()
+		for _, mc := range poolConfigs {
+			key := strings.ToLower(mc.Model)
+			if _, exists := poolModels[key]; exists {
+				continue
+			}
+			cm, cmErr := llm.NewChatModel(context.Background(), mc)
+			if cmErr != nil {
+				log.Warn("init extra chat model in pool failed; skipping",
+					zap.String("provider", mc.Provider),
+					zap.String("model", mc.Model),
+					zap.Error(cmErr),
+				)
+				continue
+			}
+			poolModels[key] = cm
+		}
+
+		// 英雄攻略与海克斯三选一默认使用 ai.guide_llm（deepseek-flash，强制 JSON 模式 + 低温 0.35）
+		guideLLMCfg := guideCfg
 		if guideLLMCfg.Temperature > 0.35 || guideLLMCfg.Temperature == 0 {
 			guideLLMCfg.Temperature = 0.35
 		}
@@ -181,16 +217,29 @@ func main() {
 		if err != nil {
 			log.Fatal("init eino guide json model failed", zap.Error(err))
 		}
-		// 若未单独配置 ai.vision_llm，直接复用主模型（如支持视觉的 qwen4-max）
-		if strings.TrimSpace(cfg.AI.VisionLLM.Model) == "" {
+
+		// 多模态视觉默认模型走 vision_llm（deepseek-flash）；若与已初始化模型一致则直接复用
+		if visionCfg.Provider == llmCfg.Provider && visionCfg.Model == llmCfg.Model && visionCfg.BaseURL == llmCfg.BaseURL {
 			visionModel = chatModel
-			visionJSONModel = guideModel
-		} else {
-			visionCfg := cfg.AI.EffectiveVisionLLM()
+		} else if existing, ok := poolModels[strings.ToLower(visionCfg.Model)]; ok {
+			visionModel = existing
+		} else if strings.TrimSpace(visionCfg.APIKey) != "" {
 			visionModel, err = llm.NewChatModel(context.Background(), visionCfg)
 			if err != nil {
 				log.Fatal("init eino vision model failed", zap.Error(err))
 			}
+		} else {
+			log.Warn("vision llm api_key is empty; falling back to primary chat model",
+				zap.String("vision_provider", visionCfg.Provider),
+				zap.String("vision_model", visionCfg.Model),
+			)
+			visionModel = chatModel
+			visionModelName = activeModelName
+		}
+
+		if visionCfg.Provider == guideCfg.Provider && visionCfg.Model == guideCfg.Model && visionCfg.BaseURL == guideCfg.BaseURL {
+			visionJSONModel = guideModel
+		} else if strings.TrimSpace(visionCfg.APIKey) != "" {
 			visionJSONCfg := visionCfg
 			if visionJSONCfg.Temperature > 0.35 || visionJSONCfg.Temperature == 0 {
 				visionJSONCfg.Temperature = 0.35
@@ -199,17 +248,24 @@ func main() {
 			if err != nil {
 				log.Fatal("init eino vision json model failed", zap.Error(err))
 			}
+		} else {
+			visionJSONModel = guideModel
 		}
-		fastCfg := cfg.AI.EffectiveFastLLM()
+
 		fastModel, err = llm.NewChatModel(context.Background(), fastCfg, llm.WithJSONObjectFormat())
 		if err != nil {
 			log.Fatal("init eino fast chat model failed", zap.Error(err))
 		}
 		log.Info("eino chat models initialized",
-			zap.String("provider", cfg.AI.LLM.Provider),
-			zap.String("model", cfg.AI.LLM.Model),
-			zap.String("vision_model", cfg.AI.EffectiveVisionLLM().Model),
+			zap.String("chat_provider", llmCfg.Provider),
+			zap.String("chat_model", llmCfg.Model),
+			zap.String("guide_provider", guideCfg.Provider),
+			zap.String("guide_model", guideCfg.Model),
+			zap.String("vision_provider", visionCfg.Provider),
+			zap.String("vision_model", visionCfg.Model),
+			zap.String("fast_provider", fastCfg.Provider),
 			zap.String("fast_model", fastCfg.Model),
+			zap.Int("chat_pool_size", len(poolModels)),
 			zap.Bool("guide_json_mode", true),
 		)
 	}
@@ -344,15 +400,18 @@ func main() {
 		}
 	}
 
-	if chatModel != nil && mcpCaller != nil {
-		var onToolResult agent.ToolResultHook
-		if dynamicSyncer != nil {
-			onToolResult = func(toolName, resultText string) {
-				if toolName == "get_champion_build" {
-					dynamicSyncer.SyncChampionBuildJSONAsync(resultText)
-				}
+	var (
+		onToolResult agent.ToolResultHook
+		chatEntries  []service.ChatModelEntry
+	)
+	if dynamicSyncer != nil {
+		onToolResult = func(toolName, resultText string) {
+			if toolName == "get_champion_build" {
+				dynamicSyncer.SyncChampionBuildJSONAsync(resultText)
 			}
 		}
+	}
+	if chatModel != nil && mcpCaller != nil {
 		runner, runnerErr := agent.NewLazyToolRunner(context.Background(), chatModel, mcpCaller.Tools, 4, onToolResult, log)
 		if runnerErr != nil {
 			log.Warn("init eino tool runner failed; chat will run without mcp tool calling", zap.Error(runnerErr))
@@ -362,6 +421,28 @@ func main() {
 				zap.Int("initial_tool_count", len(mcpCaller.Tools())),
 			)
 		}
+	}
+	for _, mc := range poolConfigs {
+		cm, ok := poolModels[strings.ToLower(mc.Model)]
+		if !ok || cm == nil {
+			continue
+		}
+		var runner *agent.ToolRunner
+		if cm == chatModel && chatAgent != nil {
+			runner = chatAgent
+		} else if mcpCaller != nil {
+			if r, rErr := agent.NewLazyToolRunner(context.Background(), cm, mcpCaller.Tools, 4, onToolResult, log); rErr == nil {
+				runner = r
+			}
+		}
+		chatEntries = append(chatEntries, service.ChatModelEntry{
+			ID:             config.PublicModelID(mc.Provider, mc.Model),
+			Provider:       mc.Provider,
+			ModelName:      mc.Model,
+			SupportsVision: config.ModelSupportsVision(mc.Provider, mc.Model),
+			ChatModel:      cm,
+			Agent:          runner,
+		})
 	}
 
 	// 7. 组装文件存储、游戏图标字典与业务服务
@@ -418,12 +499,13 @@ func main() {
 			chatModel,
 			promptReg,
 			log,
-			cfg.AI.LLM.Model,
+			activeModelName,
 			cfg.AI.Memory.MaxMessages,
 			service.WithChatPipeline(inputGuard, optimizer),
 			service.WithChatMultimodal(visionModel, fileSvc),
 			service.WithChatRAG(ragRetriever),
 			service.WithChatAgent(chatAgent),
+			service.WithChatModels(chatEntries, visionModelName),
 		)
 	}
 	if guideModel != nil {
@@ -434,7 +516,7 @@ func main() {
 			service.WithGuideDynamicSync(dynamicSyncer),
 		}
 		if convRepo != nil {
-			guideOpts = append(guideOpts, service.WithGuidePersistence(convRepo, cfg.AI.LLM.Model, cfg.AI.Memory.MaxMessages))
+			guideOpts = append(guideOpts, service.WithGuidePersistence(convRepo, guideModelName, cfg.AI.Memory.MaxMessages))
 		}
 		guideSvc = service.NewGuideService(guideModel, promptReg, log, guideOpts...)
 	}
@@ -484,6 +566,7 @@ func main() {
 		AuthDisabled:     !cfg.Auth.Enabled,
 		DefaultUserID:    defaultUserID,
 		PromptRegistry:   promptReg,
+		ModelCatalog:     cfg.AI.BuildModelCatalog(),
 		AuthHandler:      handler.NewAuthHandler(authSvc, log),
 		ChatHandler:      handler.NewChatHandler(chatSvc, log),
 		GuideHandler:     handler.NewGuideHandler(guideSvc, log),

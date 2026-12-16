@@ -14,6 +14,7 @@ import (
 	"assistant_ai/internal/ai/prompt"
 	"assistant_ai/internal/ai/rag"
 	"assistant_ai/internal/ai/rewriter"
+	"assistant_ai/internal/config"
 	"assistant_ai/internal/model"
 	"assistant_ai/internal/repo"
 	"github.com/cloudwego/eino/callbacks"
@@ -77,21 +78,62 @@ func WithChatAgent(runner *agent.ToolRunner) ChatOption {
 	}
 }
 
-// ChatService 负责多用户隔离的会话管理与多轮上下文对话（支持当前轮看图 + 历史纯文本记忆 + RAG 知识增强 + MCP 工具调用）。
+// ChatModelEntry 表示多模型池中的一个可切换对话模型及其绑定的 MCP ToolRunner。
+type ChatModelEntry struct {
+	ID             string
+	Provider       string
+	ModelName      string
+	SupportsVision bool
+	ChatModel      einoModel.BaseChatModel
+	Agent          *agent.ToolRunner
+}
+
+// WithChatModels 挂载可按前端单轮请求动态切换的多模型池（如 deepseek-flash 与 qwen4-max）及视觉模型名称。
+func WithChatModels(entries []ChatModelEntry, visionModelName string) ChatOption {
+	return func(s *ChatService) {
+		if len(entries) > 0 {
+			s.modelPool = make(map[string]ChatModelEntry, len(entries)*2)
+			for _, e := range entries {
+				if e.ChatModel == nil {
+					continue
+				}
+				if idKey := strings.ToLower(strings.TrimSpace(e.ID)); idKey != "" {
+					s.modelPool[idKey] = e
+				}
+				if modelKey := strings.ToLower(strings.TrimSpace(e.ModelName)); modelKey != "" {
+					s.modelPool[modelKey] = e
+				}
+				if provKey := strings.ToLower(strings.TrimSpace(e.Provider)); provKey != "" {
+					s.modelPool[provKey] = e
+					if provKey == "deepseek" {
+						s.modelPool["ds"] = e
+					}
+				}
+			}
+		}
+		if strings.TrimSpace(visionModelName) != "" {
+			s.visionModelName = strings.TrimSpace(visionModelName)
+		}
+	}
+}
+
+// ChatService 负责多用户隔离的会话管理与多轮上下文对话（支持当前轮看图 + 历史纯文本记忆 + RAG 知识增强 + MCP 工具调用 + 按轮次切换模型）。
 type ChatService struct {
-	convRepo    repo.ConversationRepository
-	chatModel   einoModel.BaseChatModel
-	visionModel einoModel.BaseChatModel
-	agent       *agent.ToolRunner
-	files       *FileService
-	rag         *rag.Retriever
-	prompts     *prompt.Registry
-	cbHandler   callbacks.Handler
-	log         *zap.Logger
-	guard       *guard.InputGuard
-	optimizer   *rewriter.QueryOptimizer
-	modelName   string
-	maxMessages int
+	convRepo        repo.ConversationRepository
+	chatModel       einoModel.BaseChatModel
+	visionModel     einoModel.BaseChatModel
+	visionModelName string
+	modelPool       map[string]ChatModelEntry
+	agent           *agent.ToolRunner
+	files           *FileService
+	rag             *rag.Retriever
+	prompts         *prompt.Registry
+	cbHandler       callbacks.Handler
+	log             *zap.Logger
+	guard           *guard.InputGuard
+	optimizer       *rewriter.QueryOptimizer
+	modelName       string
+	maxMessages     int
 }
 
 // NewChatService 创建多轮对话服务。
@@ -177,17 +219,22 @@ func (s *ChatService) DeleteConversation(ctx context.Context, userID, convID str
 	return err
 }
 
-// ListMessages 获取当前用户指定会话的历史消息。
+// ListMessages 获取当前用户指定会话的历史消息（统一将历史记录中的模型标识转换为对外抽象引擎 ID，不暴露底层模型名）。
 func (s *ChatService) ListMessages(ctx context.Context, userID, convID string) ([]model.Message, error) {
 	msgs, err := s.convRepo.ListMessages(ctx, userID, convID, 0)
 	if errors.Is(err, repo.ErrNotFound) {
 		return nil, ErrConversationNotFound
 	}
+	for i := range msgs {
+		if strings.TrimSpace(msgs[i].Model) != "" {
+			msgs[i].Model = config.PublicModelID("", msgs[i].Model)
+		}
+	}
 	return msgs, err
 }
 
-// SendMessage 同步发送一条多轮消息（可附带图片 ID），落库用户消息与助手回复。
-func (s *ChatService) SendMessage(ctx context.Context, userID, convID, content string, imageIDs []string) (*model.Message, error) {
+// SendMessage 同步发送一条多轮消息（可附带图片 ID 与可选指定模型），落库用户消息与助手回复。
+func (s *ChatService) SendMessage(ctx context.Context, userID, convID, content string, imageIDs []string, requestedModel ...string) (*model.Message, error) {
 	if s.chatModel == nil && s.visionModel == nil {
 		return nil, ErrLLMNotConfigured
 	}
@@ -209,11 +256,15 @@ func (s *ChatService) SendMessage(ctx context.Context, userID, convID, content s
 	}
 	s.maybeAutoTitle(ctx, turn.conv, turn.storedUserText)
 
-	targetModel := s.selectModel(len(turn.images) > 0)
+	var reqModel string
+	if len(requestedModel) > 0 {
+		reqModel = requestedModel[0]
+	}
+	targetModel, targetAgent, usedModelName := s.selectChatTarget(len(turn.images) > 0, reqModel)
 	callCtx := s.withModelCallbacks(ctx, targetModel, prompt.TemplateIDAramChat)
 	var resp *schema.Message
-	if len(turn.images) == 0 && s.agent != nil && s.agent.HasTools() {
-		resp, err = s.agent.Run(callCtx, turn.messages)
+	if len(turn.images) == 0 && targetAgent != nil && targetAgent.HasTools() {
+		resp, err = targetAgent.Run(callCtx, turn.messages)
 	} else {
 		resp, err = targetModel.Generate(callCtx, turn.messages)
 	}
@@ -225,17 +276,18 @@ func (s *ChatService) SendMessage(ctx context.Context, userID, convID, content s
 	if resp.ResponseMeta != nil {
 		usage = resp.ResponseMeta.Usage
 	}
-	return s.saveAssistantMessage(ctx, userID, turn.conv.ID, resp.Content, usage)
+	return s.saveAssistantMessage(ctx, userID, turn.conv.ID, resp.Content, usedModelName, usage)
 }
 
-// StreamChatSession 封装流式多轮对话的输出流与落库回调。
+// StreamChatSession 封装流式多轮对话的输出流、实际使用的模型名与落库回调。
 type StreamChatSession struct {
+	Model  string
 	Stream *schema.StreamReader[*schema.Message]
 	Save   func(ctx context.Context, content string, usage *schema.TokenUsage) (*model.Message, error)
 }
 
-// StreamMessage 启动流式多轮对话（可附带图片 ID）：校验归属与拦截器、落库用户消息后返回 Eino StreamReader。
-func (s *ChatService) StreamMessage(ctx context.Context, userID, convID, content string, imageIDs []string) (*StreamChatSession, error) {
+// StreamMessage 启动流式多轮对话（可附带图片 ID 与可选指定模型）：校验归属与拦截器、落库用户消息后返回 Eino StreamReader。
+func (s *ChatService) StreamMessage(ctx context.Context, userID, convID, content string, imageIDs []string, requestedModel ...string) (*StreamChatSession, error) {
 	if s.chatModel == nil && s.visionModel == nil {
 		return nil, ErrLLMNotConfigured
 	}
@@ -257,11 +309,15 @@ func (s *ChatService) StreamMessage(ctx context.Context, userID, convID, content
 	}
 	s.maybeAutoTitle(ctx, turn.conv, turn.storedUserText)
 
-	targetModel := s.selectModel(len(turn.images) > 0)
+	var reqModel string
+	if len(requestedModel) > 0 {
+		reqModel = requestedModel[0]
+	}
+	targetModel, targetAgent, usedModelName := s.selectChatTarget(len(turn.images) > 0, reqModel)
 	callCtx := s.withModelCallbacks(ctx, targetModel, prompt.TemplateIDAramChat)
 	var sr *schema.StreamReader[*schema.Message]
-	if len(turn.images) == 0 && s.agent != nil && s.agent.HasTools() {
-		sr, err = s.agent.Stream(callCtx, turn.messages)
+	if len(turn.images) == 0 && targetAgent != nil && targetAgent.HasTools() {
+		sr, err = targetAgent.Stream(callCtx, turn.messages)
 	} else {
 		sr, err = targetModel.Stream(callCtx, turn.messages)
 	}
@@ -270,9 +326,10 @@ func (s *ChatService) StreamMessage(ctx context.Context, userID, convID, content
 	}
 
 	return &StreamChatSession{
+		Model:  usedModelName,
 		Stream: sr,
 		Save: func(saveCtx context.Context, reply string, usage *schema.TokenUsage) (*model.Message, error) {
-			return s.saveAssistantMessage(saveCtx, userID, turn.conv.ID, reply, usage)
+			return s.saveAssistantMessage(saveCtx, userID, turn.conv.ID, reply, usedModelName, usage)
 		},
 	}, nil
 }
@@ -381,24 +438,47 @@ func (s *ChatService) prepareTurn(ctx context.Context, userID, convID, content s
 	}, nil
 }
 
-func (s *ChatService) selectModel(hasImages bool) einoModel.BaseChatModel {
-	if hasImages && s.visionModel != nil {
-		return s.visionModel
+func (s *ChatService) selectChatTarget(hasImages bool, requestedModel string) (einoModel.BaseChatModel, *agent.ToolRunner, string) {
+	key := strings.ToLower(strings.TrimSpace(requestedModel))
+	if key != "" && len(s.modelPool) > 0 {
+		if entry, ok := s.modelPool[key]; ok && entry.ChatModel != nil {
+			publicName := entry.ID
+			if publicName == "" {
+				publicName = config.PublicModelID(entry.Provider, entry.ModelName)
+			}
+			if !hasImages {
+				return entry.ChatModel, entry.Agent, publicName
+			}
+			// 携图时：若用户指定的引擎支持多模态视觉（Chase-Spark / Chase-Nova），优先按用户选择执行
+			if entry.SupportsVision {
+				return entry.ChatModel, nil, publicName
+			}
+		}
 	}
-	return s.chatModel
+	if hasImages && s.visionModel != nil {
+		name := s.visionModelName
+		if name == "" {
+			name = s.modelName
+		}
+		return s.visionModel, nil, config.PublicModelID("", name)
+	}
+	return s.chatModel, s.agent, config.PublicModelID("", s.modelName)
 }
 
 func (s *ChatService) saveAssistantMessage(
 	ctx context.Context,
-	userID, convID, content string,
+	userID, convID, content, usedModel string,
 	usage *schema.TokenUsage,
 ) (*model.Message, error) {
+	if strings.TrimSpace(usedModel) == "" {
+		usedModel = s.modelName
+	}
 	assistantMsg := &model.Message{
 		ConversationID: convID,
 		UserID:         userID,
 		Role:           model.RoleAssistant,
 		Content:        content,
-		Model:          s.modelName,
+		Model:          usedModel,
 	}
 	if usage != nil {
 		assistantMsg.PromptTokens = usage.PromptTokens

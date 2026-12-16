@@ -9,6 +9,7 @@ import (
 )
 
 func TestLoadFromYAMLAndEnvOverride(t *testing.T) {
+	t.Setenv("AI_QWEN_API_KEY", "")
 	t.Setenv("AI_LLM_API_KEY", "test-secret-key")
 	t.Setenv("AI_LLM_MODEL", "qwen-plus")
 	t.Setenv("DB_PASSWORD", "test-db-pass")
@@ -78,6 +79,9 @@ ai:
 	}
 
 	t.Setenv("AI_LLM_API_KEY", "")
+	t.Setenv("AI_QWEN_API_KEY", "")
+	t.Setenv("AI_DEEPSEEK_API_KEY", "")
+	t.Setenv("AI_LLM_PROVIDER", "")
 	t.Setenv("AI_LLM_MODEL", "")
 	t.Setenv("SERVER_PORT", "")
 
@@ -94,5 +98,53 @@ ai:
 	}
 	if err := cfg.ValidateLLM(); err == nil {
 		t.Error("ValidateLLM() expected error when APIKey is empty, got nil")
+	}
+}
+
+func TestDeepSeekAndQwenMultiProviderSwitch(t *testing.T) {
+	t.Setenv("AI_LLM_PROVIDER", "ds")
+	t.Setenv("AI_LLM_MODEL", "")
+	t.Setenv("AI_LLM_API_KEY", "")
+	t.Setenv("AI_QWEN_API_KEY", "qwen-test-key")
+	t.Setenv("AI_DEEPSEEK_API_KEY", "ds-test-key")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() unexpected error: %v", err)
+	}
+
+	llmCfg := cfg.AI.EffectiveLLM()
+	if llmCfg.Provider != "deepseek" || llmCfg.Model != "deepseek-flash" || llmCfg.APIKey != "ds-test-key" || !strings.Contains(llmCfg.BaseURL, "api.deepseek.com") {
+		t.Fatalf("unexpected DeepSeek EffectiveLLM: %+v", llmCfg)
+	}
+
+	// 英雄攻略与三选一默认使用 deepseek-flash
+	guideCfg := cfg.AI.EffectiveGuideLLM()
+	if guideCfg.Provider != "deepseek" || guideCfg.Model != "deepseek-flash" || guideCfg.APIKey != "ds-test-key" {
+		t.Fatalf("unexpected EffectiveGuideLLM: %+v", guideCfg)
+	}
+
+	// 视觉模型默认同样使用 deepseek-flash（已实测支持多模态截图）
+	visionCfg := cfg.AI.EffectiveVisionLLM()
+	if visionCfg.Provider != "deepseek" || visionCfg.Model != "deepseek-flash" || visionCfg.APIKey != "ds-test-key" {
+		t.Fatalf("expected VisionLLM to default to deepseek-flash, got: %+v", visionCfg)
+	}
+
+	// 可用模型目录应同时暴露「Chase-Spark」与「Chase-Nova」（不暴露任何第三方厂商或底层模型名），且两者均支持视觉
+	catalog := cfg.AI.BuildModelCatalog()
+	if len(catalog.Models) < 2 {
+		t.Fatalf("expected at least 2 models in catalog, got: %+v", catalog)
+	}
+	if catalog.DefaultChatModel != "chase-spark" || catalog.DefaultGuideModel != "chase-spark" || catalog.VisionModel != "chase-spark" {
+		t.Fatalf("expected opaque chase-* defaults in catalog, got: %+v", catalog)
+	}
+	if catalog.Models[0].ID != "chase-spark" || catalog.Models[0].Label != "Chase-Spark" ||
+		catalog.Models[1].ID != "chase-nova" || catalog.Models[1].Label != "Chase-Nova" {
+		t.Fatalf("expected Chase-Spark & Chase-Nova options, got: %+v", catalog.Models)
+	}
+	for _, m := range catalog.Models {
+		if !m.SupportsVision {
+			t.Errorf("expected model %q to have SupportsVision=true", m.ID)
+		}
 	}
 }
