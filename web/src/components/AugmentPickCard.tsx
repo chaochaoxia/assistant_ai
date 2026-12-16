@@ -14,24 +14,24 @@ export function AugmentPickCard({
   const bestAugAsset = catalog.findAugment(result.best_pick)
 
   return (
-    <div className="hex-card space-y-4 rounded-2xl p-5 shadow-xl">
+    <div className="hex-card space-y-4 rounded-2xl p-3.5 shadow-xl sm:p-5">
       {/* 顶部极速决策横幅 */}
       <div
-        className={`flex flex-wrap items-center justify-between gap-4 rounded-xl border p-4 ${
+        className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5 sm:gap-4 sm:p-4 ${
           result.should_reroll
             ? 'border-amber-400/45 bg-amber-950/30'
             : 'border-[#0ac8b9]/50 bg-gradient-to-r from-[#0a2334]/95 to-[#0c1a2e]/95'
         }`}
       >
-        <div className="flex items-center gap-3.5">
+        <div className="flex min-w-0 items-center gap-3 sm:gap-3.5">
           <AugmentIcon augment={bestAugAsset} rarityOverride={result.tier} size="lg" />
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <span className="inline-flex items-center gap-1 rounded bg-[#0ac8b9]/20 px-2 py-0.5 text-[11px] font-bold text-[#5eead4]">
                 <CheckCircle2 className="h-3.5 w-3.5" />
                 首选锁卡
               </span>
-              <h3 className="text-xl font-bold text-[#f0e6d2]">{result.best_pick}</h3>
+              <h3 className="text-lg font-bold text-[#f0e6d2] sm:text-xl">{result.best_pick}</h3>
               {result.tier && (
                 <span className="rounded border border-[#c8aa6e]/40 px-1.5 py-0.5 text-[11px] text-[#c8aa6e]">
                   {result.tier}
@@ -74,7 +74,7 @@ export function AugmentPickCard({
         <div>
           <div className="mb-2.5 flex items-center gap-2 text-xs font-semibold text-[#c8aa6e]">
             <Sparkles className="h-3.5 w-3.5 text-[#0ac8b9]" />
-            <span>三选一逐项分析</span>
+            <span>多选一逐项分析</span>
             {result.ranking && result.ranking.length > 0 && (
               <span className="ml-auto font-normal text-slate-400">
                 顺位：{result.ranking.join(' > ')}

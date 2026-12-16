@@ -55,6 +55,11 @@ export function RichMarkdown({
       td: ({ children }: { children?: React.ReactNode }) => (
         <td>{transformChildren(children, catalog)}</td>
       ),
+      table: ({ children }: { children?: React.ReactNode }) => (
+        <div className="my-2 overflow-x-auto">
+          <table>{children}</table>
+        </div>
+      ),
       blockquote: ({ children }: { children?: React.ReactNode }) => (
         <blockquote>{transformChildren(children, catalog)}</blockquote>
       ),

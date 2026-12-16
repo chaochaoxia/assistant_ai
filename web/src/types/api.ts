@@ -14,6 +14,20 @@ export interface HealthStatus {
   prompt_count: number
 }
 
+export interface ModelOption {
+  id: string
+  label: string
+  supports_vision: boolean
+  description: string
+}
+
+export interface ModelCatalog {
+  default_chat_model: string
+  default_guide_model: string
+  vision_model: string
+  models: ModelOption[]
+}
+
 export interface User {
   id: string
   username: string

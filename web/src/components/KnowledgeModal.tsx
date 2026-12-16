@@ -127,33 +127,33 @@ export function KnowledgeModal({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-2.5 backdrop-blur-sm sm:p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="hex-card flex max-h-[86vh] w-full max-w-3xl flex-col rounded-2xl shadow-2xl"
+        className="hex-card flex max-h-[90dvh] w-full max-w-3xl flex-col rounded-2xl shadow-2xl"
       >
-        <div className="flex items-center justify-between border-b border-[#c8aa6e]/20 px-5 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#c8aa6e]/20 px-3.5 py-3 sm:px-5 sm:py-4">
           <div className="flex items-center gap-2">
-            <Database className="h-5 w-5 text-[#0ac8b9]" />
-            <h3 className="text-base font-bold text-[#f0e6d2]">混合 RAG 知识库与版本管理</h3>
+            <Database className="h-4 w-4 text-[#0ac8b9] sm:h-5 sm:w-5" />
+            <h3 className="text-sm font-bold text-[#f0e6d2] sm:text-base">混合 RAG 知识库与版本管理</h3>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             {isAdmin && (
               <button
                 type="button"
                 onClick={() => void handleSyncPatch()}
                 disabled={syncing}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#0ac8b9]/50 bg-[#0ac8b9]/15 px-3 py-1.5 text-xs font-semibold text-[#5eead4] hover:bg-[#0ac8b9]/25 disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded-lg border border-[#0ac8b9]/50 bg-[#0ac8b9]/15 px-2.5 py-1.5 text-xs font-semibold text-[#5eead4] hover:bg-[#0ac8b9]/25 disabled:opacity-50 sm:gap-1.5 sm:px-3"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
-                同步线上版本
+                同步版本
               </button>
             )}
             <button
               type="button"
               onClick={() => setShowAdd((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-lg border border-[#c8aa6e]/40 bg-[#c8aa6e]/15 px-3 py-1.5 text-xs font-semibold text-[#f0d89d] hover:bg-[#c8aa6e]/25"
+              className="inline-flex items-center gap-1 rounded-lg border border-[#c8aa6e]/40 bg-[#c8aa6e]/15 px-2.5 py-1.5 text-xs font-semibold text-[#f0d89d] hover:bg-[#c8aa6e]/25 sm:px-3"
             >
               <Plus className="h-3.5 w-3.5" />
               新增笔记
@@ -168,7 +168,7 @@ export function KnowledgeModal({
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-3.5 sm:p-5">
           {banner && (
             <div
               className={`flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${

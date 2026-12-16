@@ -1,6 +1,8 @@
-import React, { useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
+  Check,
+  ChevronDown,
   ClipboardPaste,
   ImagePlus,
   Loader2,
@@ -28,8 +30,9 @@ export function AugmentPickView({ catalog }: { catalog: CatalogIndex }) {
   const [tier, setTier] = useState('黄金')
   const [selectedOptions, setSelectedOptions] = useState<string[]>([])
   const [augSearch, setAugSearch] = useState('')
-  const [currentAugmentsText, setCurrentAugmentsText] = useState('')
-  const [currentItemsText, setCurrentItemsText] = useState('')
+  const [currentAugments, setCurrentAugments] = useState<string[]>([])
+  const [ownedMenuOpen, setOwnedMenuOpen] = useState(false)
+  const [ownedSearch, setOwnedSearch] = useState('')
   const [screenshot, setScreenshot] = useState<{
     id: string
     previewUrl: string
@@ -44,6 +47,25 @@ export function AugmentPickView({ catalog }: { catalog: CatalogIndex }) {
 
   const abortRef = useRef<AbortController | null>(null)
   const fileRef = useRef<HTMLInputElement | null>(null)
+  const ownedDropdownRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!ownedMenuOpen) return
+    const handleOutside = (e: MouseEvent) => {
+      if (ownedDropdownRef.current && !ownedDropdownRef.current.contains(e.target as Node)) {
+        setOwnedMenuOpen(false)
+      }
+    }
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOwnedMenuOpen(false)
+    }
+    document.addEventListener('mousedown', handleOutside)
+    document.addEventListener('keydown', handleEsc)
+    return () => {
+      document.removeEventListener('mousedown', handleOutside)
+      document.removeEventListener('keydown', handleEsc)
+    }
+  }, [ownedMenuOpen])
 
   const currentRarity = useMemo(() => {
     return TIER_OPTIONS.find((t) => t.key === tier)?.rarity || ''
@@ -67,8 +89,30 @@ export function AugmentPickView({ catalog }: { catalog: CatalogIndex }) {
       .slice(0, 18)
   }, [catalog, augSearch, currentRarity])
 
+  const filteredOwnedAugments = useMemo(() => {
+    const q = ownedSearch.trim().toLowerCase()
+    const list = catalog.raw.augments
+    if (!q) return list.slice(0, 36)
+    return list
+      .filter(
+        (a) =>
+          a.name.toLowerCase().includes(q) ||
+          a.en_name.toLowerCase().includes(q) ||
+          a.description.toLowerCase().includes(q),
+      )
+      .slice(0, 36)
+  }, [catalog, ownedSearch])
+
   const toggleOption = (name: string) => {
     setSelectedOptions((prev) => {
+      if (prev.includes(name)) return prev.filter((x) => x !== name)
+      if (prev.length >= 6) return prev
+      return [...prev, name]
+    })
+  }
+
+  const toggleOwnedAugment = (name: string) => {
+    setCurrentAugments((prev) => {
       if (prev.includes(name)) return prev.filter((x) => x !== name)
       if (prev.length >= 6) return prev
       return [...prev, name]
@@ -111,12 +155,6 @@ export function AugmentPickView({ catalog }: { catalog: CatalogIndex }) {
     }
   }
 
-  const splitList = (raw: string) =>
-    raw
-      .split(/[,，、/\s]+/)
-      .map((s) => s.trim())
-      .filter(Boolean)
-
   const canSubmit = Boolean(
     screenshot || (champion.trim() && tier && selectedOptions.length >= 2),
   )
@@ -138,8 +176,7 @@ export function AugmentPickView({ catalog }: { catalog: CatalogIndex }) {
           tier: screenshot && selectedOptions.length === 0 ? '' : tier,
           options: selectedOptions,
           image_ids: screenshot ? [screenshot.id] : [],
-          current_augments: splitList(currentAugmentsText),
-          current_items: splitList(currentItemsText),
+          current_augments: currentAugments,
           stream: true,
         },
         {
@@ -150,7 +187,7 @@ export function AugmentPickView({ catalog }: { catalog: CatalogIndex }) {
       )
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {
-        setErrorMsg(err instanceof Error ? err.message : '海克斯三选一分析失败')
+        setErrorMsg(err instanceof Error ? err.message : '海克斯多选一分析失败')
       }
     } finally {
       setLoading(false)
@@ -161,18 +198,19 @@ export function AugmentPickView({ catalog }: { catalog: CatalogIndex }) {
   return (
     <div
       onPaste={handlePasteAnywhere}
-      className="mx-auto flex h-full max-w-5xl flex-col gap-5 overflow-y-auto pb-8 pr-1"
+      className="mx-auto flex h-full max-w-5xl flex-col gap-4 overflow-y-auto pb-6 pr-0.5 sm:gap-5 sm:pb-8 sm:pr-1"
     >
-      <div className="hex-card rounded-2xl p-5 shadow-lg">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+      <div className="hex-card rounded-2xl p-3.5 shadow-lg sm:p-5">
+        <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2 sm:mb-4">
           <div>
-            <h2 className="flex items-center gap-2 text-lg font-bold text-[#f0e6d2]">
-              <Zap className="h-5 w-5 text-amber-400" />
-              局内海克斯三选一极速决策
+            <h2 className="flex items-center gap-2 text-base font-bold text-[#f0e6d2] sm:text-lg">
+              <Zap className="h-4 w-4 text-amber-400 sm:h-5 sm:w-5" />
+              局内海克斯多选一极速决策
             </h2>
             <p className="mt-0.5 text-xs text-slate-400">
-              直接 <kbd className="rounded bg-white/10 px-1 py-0.5 text-[#c8aa6e]">Ctrl+V</kbd>{' '}
-              粘贴局内选卡截图一键识别，或手动点选英雄与 3 个海克斯图标（自动联动当前版本组合库）
+              支持相册选图 / 拍照或{' '}
+              <kbd className="hidden rounded bg-white/10 px-1 py-0.5 text-[#c8aa6e] sm:inline">Ctrl+V</kbd>{' '}
+              粘贴选卡截图一键识别，或手动点选英雄与海克斯图标
             </p>
           </div>
         </div>
@@ -183,7 +221,7 @@ export function AugmentPickView({ catalog }: { catalog: CatalogIndex }) {
             <input
               ref={fileRef}
               type="file"
-              accept="image/png,image/jpeg,image/webp"
+              accept="image/*"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0]
@@ -198,7 +236,7 @@ export function AugmentPickView({ catalog }: { catalog: CatalogIndex }) {
                 const f = e.dataTransfer.files?.[0]
                 if (f) void handleUploadFile(f)
               }}
-              className="flex h-full min-h-[210px] flex-col items-center justify-center rounded-xl border border-dashed border-[#0ac8b9]/45 bg-[#081324] p-4 text-center transition hover:border-[#0ac8b9]"
+              className="flex h-full min-h-[155px] flex-col items-center justify-center rounded-xl border border-dashed border-[#0ac8b9]/45 bg-[#081324] p-4 text-center transition hover:border-[#0ac8b9] sm:min-h-[210px]"
             >
               {screenshot ? (
                 <div className="relative w-full">
@@ -215,7 +253,7 @@ export function AugmentPickView({ catalog }: { catalog: CatalogIndex }) {
                     <X className="h-3.5 w-3.5" />
                   </button>
                   <div className="mt-2 text-xs text-[#5eead4]">
-                    截图已就绪（{screenshot.sizeNote}），点击「AI 极速三选一决策」即可
+                    截图已就绪（{screenshot.sizeNote}），点击「AI 极速多选一决策」即可
                   </div>
                 </div>
               ) : (
@@ -355,19 +393,146 @@ export function AugmentPickView({ catalog }: { catalog: CatalogIndex }) {
               </div>
             </div>
 
-            <div className="grid gap-2.5 sm:grid-cols-2">
-              <input
-                value={currentAugmentsText}
-                onChange={(e) => setCurrentAugmentsText(e.target.value)}
-                placeholder="已有海克斯（可选，空格/逗号分隔）"
-                className="rounded-xl border border-white/10 bg-[#0b1527] px-3 py-2 text-xs text-[#f0e6d2] placeholder-slate-500 outline-none focus:border-[#0ac8b9]/50"
-              />
-              <input
-                value={currentItemsText}
-                onChange={(e) => setCurrentItemsText(e.target.value)}
-                placeholder="已有装备（可选，如：心之钢 海妖杀手）"
-                className="rounded-xl border border-white/10 bg-[#0b1527] px-3 py-2 text-xs text-[#f0e6d2] placeholder-slate-500 outline-none focus:border-[#0ac8b9]/50"
-              />
+            {/* 已有海克斯多选下拉框 */}
+            <div ref={ownedDropdownRef} className="relative">
+              <div className="mb-1.5 flex items-center justify-between text-xs">
+                <span className="font-medium text-[#c8aa6e]">
+                  已有海克斯（可选，支持多选 · 已选 {currentAugments.length}）
+                </span>
+                {currentAugments.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setCurrentAugments([])}
+                    className="text-slate-400 hover:text-rose-300"
+                  >
+                    清空
+                  </button>
+                )}
+              </div>
+
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={() => setOwnedMenuOpen((v) => !v)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    setOwnedMenuOpen((v) => !v)
+                  }
+                }}
+                className={`flex min-h-[42px] w-full cursor-pointer items-center justify-between gap-2 rounded-xl border bg-[#0b1527] px-3 py-1.5 text-left transition ${
+                  ownedMenuOpen
+                    ? 'border-[#0ac8b9]/65'
+                    : 'border-white/10 hover:border-[#c8aa6e]/40'
+                }`}
+              >
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                  {currentAugments.length === 0 ? (
+                    <span className="text-xs text-slate-500">
+                      点击下拉选择本局已有的海克斯（可多选，用于计算联动）...
+                    </span>
+                  ) : (
+                    currentAugments.map((name) => (
+                      <span
+                        key={name}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#c8aa6e]/45 bg-[#122238] px-2 py-0.5 text-xs font-medium text-[#f0e6d2]"
+                      >
+                        <AugmentIcon augment={catalog.findAugment(name)} size="xs" />
+                        <span>{name}</span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            toggleOwnedAugment(name)
+                          }}
+                          className="text-slate-400 hover:text-rose-300"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))
+                  )}
+                </div>
+                <ChevronDown
+                  className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${
+                    ownedMenuOpen ? 'rotate-180 text-[#0ac8b9]' : ''
+                  }`}
+                />
+              </div>
+
+              {ownedMenuOpen && (
+                <div className="absolute left-0 right-0 top-full z-40 mt-1.5 overflow-hidden rounded-xl border border-[#c8aa6e]/35 bg-[#081224]/98 p-2 shadow-2xl backdrop-blur-md">
+                  <div className="mb-2 flex items-center gap-2 rounded-lg border border-white/10 bg-[#0d192c] px-2.5 py-1.5">
+                    <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                    <input
+                      value={ownedSearch}
+                      onChange={(e) => setOwnedSearch(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && ownedSearch.trim()) {
+                          e.preventDefault()
+                          toggleOwnedAugment(ownedSearch.trim())
+                          setOwnedSearch('')
+                        }
+                      }}
+                      placeholder="搜索已有海克斯（回车可添加自定义）..."
+                      className="w-full bg-transparent text-xs text-[#f0e6d2] placeholder-slate-500 outline-none"
+                    />
+                    {ownedSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setOwnedSearch('')}
+                        className="text-slate-400 hover:text-white"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid max-h-52 grid-cols-1 gap-1 overflow-y-auto pr-1 sm:grid-cols-2">
+                    {filteredOwnedAugments.map((aug) => {
+                      const checked = currentAugments.includes(aug.name)
+                      return (
+                        <button
+                          key={aug.id}
+                          type="button"
+                          onClick={() => toggleOwnedAugment(aug.name)}
+                          title={aug.description}
+                          className={`flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-left text-xs transition ${
+                            checked
+                              ? 'border-[#0ac8b9] bg-[#0e263b] text-[#f0e6d2]'
+                              : 'border-white/5 bg-[#0d182b] text-slate-300 hover:border-[#c8aa6e]/40'
+                          }`}
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <AugmentIcon augment={aug} size="sm" />
+                            <span className="truncate font-medium">{aug.name}</span>
+                          </span>
+                          <span
+                            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                              checked
+                                ? 'border-[#0ac8b9] bg-[#0ac8b9] text-[#04101c]'
+                                : 'border-white/20 bg-transparent'
+                            }`}
+                          >
+                            {checked && <Check className="h-3 w-3 stroke-[3]" />}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  <div className="mt-2 flex items-center justify-between border-t border-white/10 pt-1.5 text-[11px] text-slate-400">
+                    <span>已选 {currentAugments.length} / 6 个</span>
+                    <button
+                      type="button"
+                      onClick={() => setOwnedMenuOpen(false)}
+                      className="rounded-md bg-[#0ac8b9]/20 px-2.5 py-1 font-semibold text-[#5eead4] hover:bg-[#0ac8b9]/30"
+                    >
+                      完成
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -377,7 +542,7 @@ export function AugmentPickView({ catalog }: { catalog: CatalogIndex }) {
             <button
               type="button"
               onClick={() => abortRef.current?.abort()}
-              className="inline-flex items-center gap-2 rounded-xl border border-rose-400/50 bg-rose-500/20 px-5 py-2.5 text-xs font-semibold text-rose-200"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-rose-400/50 bg-rose-500/20 px-5 py-2.5 text-xs font-semibold text-rose-200 sm:w-auto"
             >
               <Square className="h-3.5 w-3.5 fill-current" />
               取消分析
@@ -387,10 +552,10 @@ export function AugmentPickView({ catalog }: { catalog: CatalogIndex }) {
               type="button"
               disabled={!canSubmit || uploading}
               onClick={() => void handleDecide()}
-              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#0ac8b9] to-[#0284c7] px-6 py-2.5 text-xs font-bold text-[#04101c] shadow-lg transition hover:brightness-110 disabled:opacity-40"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#0ac8b9] to-[#0284c7] px-6 py-2.5 text-xs font-bold text-[#04101c] shadow-lg transition hover:brightness-110 disabled:opacity-40 sm:w-auto"
             >
               <Zap className="h-4 w-4" />
-              AI 极速三选一决策
+              AI 极速多选一决策
             </button>
           )}
         </div>

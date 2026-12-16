@@ -16,7 +16,27 @@ import { ChatView } from './components/ChatView'
 import { KnowledgeModal } from './components/KnowledgeModal'
 import { api, getToken, setToken } from './lib/api'
 import { CatalogIndex, EMPTY_CATALOG } from './lib/catalog'
-import type { AssetCatalog, HealthStatus, User } from './types/api'
+import type { AssetCatalog, HealthStatus, ModelCatalog, User } from './types/api'
+
+const DEFAULT_MODEL_CATALOG: ModelCatalog = {
+  default_chat_model: 'chase-spark',
+  default_guide_model: 'chase-spark',
+  vision_model: 'chase-spark',
+  models: [
+    {
+      id: 'chase-spark',
+      label: 'Chase-Spark',
+      supports_vision: true,
+      description: '极速响应，适合快速问答、攻略与截图识图',
+    },
+    {
+      id: 'chase-nova',
+      label: 'Chase-Nova',
+      supports_vision: true,
+      description: '旗舰综合，擅长复杂局势分析与截图识图',
+    },
+  ],
+}
 
 type TabKey = 'chat' | 'guide' | 'augment'
 
@@ -41,6 +61,7 @@ export default function App() {
   const [tab, setTab] = useState<TabKey>('chat')
   const [activeConvId, setActiveConvId] = useState('')
   const [rawCatalog, setRawCatalog] = useState<AssetCatalog>(EMPTY_CATALOG)
+  const [modelCatalog, setModelCatalog] = useState<ModelCatalog>(DEFAULT_MODEL_CATALOG)
   const [health, setHealth] = useState<HealthStatus | null>(null)
   const [user, setUser] = useState<User | null>(null)
   const [authModalOpen, setAuthModalOpen] = useState(false)
@@ -59,6 +80,14 @@ export default function App() {
 
   const bootstrap = useCallback(async () => {
     void loadCatalog()
+    api
+      .getModels()
+      .then((mc) => {
+        if (mc && mc.models && mc.models.length > 0) {
+          setModelCatalog(mc)
+        }
+      })
+      .catch(() => {})
     try {
       const h = await api.getHealth()
       setHealth(h)
@@ -98,34 +127,35 @@ export default function App() {
   }
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden">
-      {/* 顶部海克斯科技导航栏 */}
-      <header className="shrink-0 border-b border-[#c8aa6e]/25 bg-[#070f1d]/95 px-4 py-2.5 backdrop-blur">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3">
+    <div className="flex h-[100dvh] flex-col overflow-hidden">
+      {/* 顶部海克斯科技导航栏（兼容刘海屏/灵动岛安全区，移动端单行精简） */}
+      <header className="safe-top shrink-0 border-b border-[#c8aa6e]/25 bg-[#070f1d]/95 px-3 pb-2 backdrop-blur sm:px-4 sm:py-2.5">
+        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-2 sm:gap-3">
           {/* 左侧品牌 */}
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#c8aa6e]/50 bg-gradient-to-br from-[#0ac8b9]/25 to-[#c8aa6e]/20 shadow-inner">
-              <Sparkles className="h-5 w-5 text-[#0ac8b9]" />
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#c8aa6e]/50 bg-gradient-to-br from-[#0ac8b9]/25 to-[#c8aa6e]/20 shadow-inner sm:h-9 sm:w-9">
+              <Sparkles className="h-4 w-4 text-[#0ac8b9] sm:h-5 sm:w-5" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-sm font-bold tracking-wide text-[#f0e6d2] sm:text-base">
-                  海克斯大乱斗 4.0 AI 攻略助手
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 sm:gap-2">
+                <h1 className="truncate text-sm font-bold tracking-wide text-[#f0e6d2] sm:text-base">
+                  海克斯大乱斗 4.0
+                  <span className="hidden xs:inline sm:inline"> AI 攻略助手</span>
                 </h1>
                 {rawCatalog.patch && (
-                  <span className="rounded border border-[#c8aa6e]/45 bg-[#c8aa6e]/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#e6c989]">
-                    Patch {rawCatalog.patch}
+                  <span className="shrink-0 rounded border border-[#c8aa6e]/45 bg-[#c8aa6e]/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#e6c989]">
+                    {rawCatalog.patch}
                   </span>
                 )}
               </div>
-              <div className="hidden text-[11px] text-slate-400 sm:block">
-                Eino + 混合 RAG + arammayhem MCP 实时图文攻略
+              <div className="hidden text-[11px] text-slate-400 lg:block">
+                混合 RAG 知识库 + 实时版本数据图文攻略
               </div>
             </div>
           </div>
 
-          {/* 中央三大主功能切换 */}
-          <nav className="flex items-center gap-1 rounded-xl border border-[#c8aa6e]/25 bg-[#0a1426] p-1">
+          {/* 桌面/平板端中央三大主功能切换（手机端移至底部原生 Tab 栏） */}
+          <nav className="hidden items-center gap-1 rounded-xl border border-[#c8aa6e]/25 bg-[#0a1426] p-1 md:flex">
             <button
               type="button"
               onClick={() => setTab('chat')}
@@ -160,12 +190,12 @@ export default function App() {
               }`}
             >
               <Zap className="h-3.5 w-3.5" />
-              海克斯三选一
+              海克斯多选一
             </button>
           </nav>
 
           {/* 右侧状态 + 知识库 + 账号 */}
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             {health && (
               <div className="hidden items-center gap-1.5 xl:flex">
                 <StatusDot label="PG" status={health.database} />
@@ -177,20 +207,21 @@ export default function App() {
             <button
               type="button"
               onClick={() => setKnowledgeOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#0d182b] px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-[#0ac8b9]/50 hover:text-[#5eead4]"
+              aria-label="知识库管理"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/10 bg-[#0d182b] px-2 text-xs font-medium text-slate-200 transition hover:border-[#0ac8b9]/50 hover:text-[#5eead4] sm:h-auto sm:px-2.5 sm:py-1.5"
             >
               <Database className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">知识库</span>
             </button>
 
             {user ? (
-              <div className="flex items-center gap-1.5 rounded-lg border border-[#c8aa6e]/30 bg-[#0d182b] px-2.5 py-1.5 text-xs">
-                <Shield className="h-3.5 w-3.5 text-[#c8aa6e]" />
-                <span className="max-w-[90px] truncate font-medium text-[#f0e6d2]">
+              <div className="flex h-8 items-center gap-1 rounded-lg border border-[#c8aa6e]/30 bg-[#0d182b] px-2 text-xs sm:h-auto sm:gap-1.5 sm:px-2.5 sm:py-1.5">
+                <Shield className="h-3.5 w-3.5 shrink-0 text-[#c8aa6e]" />
+                <span className="max-w-[56px] truncate font-medium text-[#f0e6d2] sm:max-w-[90px]">
                   {user.nickname || user.username}
                 </span>
                 {user.role === 'admin' && (
-                  <span className="rounded bg-[#c8aa6e]/20 px-1 text-[10px] text-[#e6c989]">
+                  <span className="hidden rounded bg-[#c8aa6e]/20 px-1 text-[10px] text-[#e6c989] sm:inline">
                     Admin
                   </span>
                 )}
@@ -199,7 +230,7 @@ export default function App() {
                     type="button"
                     onClick={handleLogout}
                     title="退出登录"
-                    className="ml-1 text-slate-400 hover:text-rose-300"
+                    className="ml-0.5 text-slate-400 hover:text-rose-300"
                   >
                     <LogOut className="h-3.5 w-3.5" />
                   </button>
@@ -209,7 +240,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setAuthModalOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#c8aa6e]/40 bg-[#c8aa6e]/15 px-3 py-1.5 text-xs font-semibold text-[#f0d89d] hover:bg-[#c8aa6e]/25"
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#c8aa6e]/40 bg-[#c8aa6e]/15 px-2.5 text-xs font-semibold text-[#f0d89d] hover:bg-[#c8aa6e]/25 sm:h-auto sm:gap-1.5 sm:px-3 sm:py-1.5"
               >
                 <LogIn className="h-3.5 w-3.5" />
                 登录
@@ -219,11 +250,12 @@ export default function App() {
         </div>
       </header>
 
-      {/* 主工作区：使用 CSS 显隐保活三个视图，切换 Tab 不丢失已生成的攻略卡片、截图与进行中的流式响应 */}
-      <main className="mx-auto min-h-0 w-full max-w-[1440px] flex-1 overflow-hidden p-4">
+      {/* 主工作区：CSS 显隐保活三个视图，切换 Tab 不丢失已生成的攻略卡片、截图与进行中的流式响应 */}
+      <main className="mx-auto min-h-0 w-full max-w-[1440px] flex-1 overflow-hidden p-2 sm:p-3 lg:p-4">
         <div className={tab === 'chat' ? 'h-full' : 'hidden'}>
           <ChatView
             catalog={catalog}
+            modelCatalog={modelCatalog}
             activeConvId={activeConvId}
             onSelectConv={setActiveConvId}
           />
@@ -235,6 +267,40 @@ export default function App() {
           <AugmentPickView catalog={catalog} />
         </div>
       </main>
+
+      {/* 手机端原生风格底部导航栏（兼容 iPhone Home Indicator / 安卓手势栏安全区） */}
+      <nav className="safe-bottom grid shrink-0 grid-cols-3 border-t border-[#c8aa6e]/25 bg-[#070f1d]/98 px-2 pt-1.5 backdrop-blur md:hidden">
+        <button
+          type="button"
+          onClick={() => setTab('chat')}
+          className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[11px] font-semibold transition ${
+            tab === 'chat' ? 'bg-[#0ac8b9]/15 text-[#5eead4]' : 'text-slate-400'
+          }`}
+        >
+          <MessageSquare className="h-4 w-4" />
+          <span>实战对话</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('guide')}
+          className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[11px] font-semibold transition ${
+            tab === 'guide' ? 'bg-[#c8aa6e]/15 text-[#f0d89d]' : 'text-slate-400'
+          }`}
+        >
+          <BookOpen className="h-4 w-4" />
+          <span>英雄攻略</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('augment')}
+          className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[11px] font-semibold transition ${
+            tab === 'augment' ? 'bg-amber-500/15 text-amber-200' : 'text-slate-400'
+          }`}
+        >
+          <Zap className="h-4 w-4" />
+          <span>多选一</span>
+        </button>
+      </nav>
 
       <KnowledgeModal
         open={knowledgeOpen}

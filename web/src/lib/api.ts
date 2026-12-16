@@ -9,6 +9,7 @@ import type {
   HealthStatus,
   KnowledgeDocument,
   Message,
+  ModelCatalog,
   PatchSyncResult,
   RetrievedChunk,
   User,
@@ -192,6 +193,7 @@ export async function fetchAuthImageUrl(fileId: string): Promise<string> {
 export const api = {
   getHealth: () => apiFetch<HealthStatus>('/healthz'),
   getCatalog: () => apiFetch<AssetCatalog>('/api/v1/assets/catalog'),
+  getModels: () => apiFetch<ModelCatalog>('/api/v1/models'),
 
   // Auth
   login: (username: string, password: string) =>
@@ -245,7 +247,7 @@ export const api = {
     apiFetch<{ items: Message[] }>(`/api/v1/conversations/${encodeURIComponent(convId)}/messages`),
   streamChatMessage: (
     convId: string,
-    payload: { content: string; image_ids?: string[]; stream: boolean },
+    payload: { content: string; image_ids?: string[]; model?: string; stream: boolean },
     handlers: SSEHandlers,
     signal?: AbortSignal,
   ) =>

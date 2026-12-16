@@ -96,13 +96,13 @@ export function ChampionGuideCard({
   const champAsset = catalog.findChampion(guide.champion_name)
 
   return (
-    <div className="hex-card space-y-5 rounded-2xl p-5 shadow-xl">
+    <div className="hex-card space-y-4 rounded-2xl p-3.5 shadow-xl sm:space-y-5 sm:p-5">
       {/* 头部：英雄头像 + 梯度 + 总结 */}
-      <div className="flex flex-wrap items-center gap-4 border-b border-[#c8aa6e]/20 pb-4">
+      <div className="flex flex-wrap items-center gap-3 border-b border-[#c8aa6e]/20 pb-3.5 sm:gap-4 sm:pb-4">
         <ChampionAvatar champion={champAsset} fallbackName={guide.champion_name} size="lg" showTier />
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h3 className="text-xl font-bold tracking-wide text-[#f0e6d2]">{guide.champion_name}</h3>
+          <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
+            <h3 className="text-lg font-bold tracking-wide text-[#f0e6d2] sm:text-xl">{guide.champion_name}</h3>
             {guide.tier && (
               <span className="rounded-md border border-[#c8aa6e]/55 bg-[#c8aa6e]/15 px-2 py-0.5 text-xs font-bold text-[#f0d89d]">
                 强度 {guide.tier}

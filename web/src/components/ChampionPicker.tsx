@@ -109,7 +109,7 @@ export function ChampionPicker({
       </div>
 
       {open && filtered.length > 0 && (
-        <div className="absolute left-0 right-0 top-full z-40 mt-2 max-h-72 overflow-y-auto rounded-xl border border-[#c8aa6e]/35 bg-[#081224]/98 p-2 shadow-2xl backdrop-blur">
+        <div className="absolute left-0 right-0 top-full z-40 mt-2 max-h-60 overflow-y-auto rounded-xl border border-[#c8aa6e]/35 bg-[#081224]/98 p-2 shadow-2xl backdrop-blur sm:max-h-72">
           <div className="mb-1.5 px-1 text-[11px] text-slate-400">
             {query ? `匹配到 ${filtered.length} 位英雄` : '当前版本热门梯队英雄（可直接输入搜索）'}
           </div>
@@ -124,7 +124,12 @@ export function ChampionPicker({
                   setQuery(ch.name)
                   setOpen(false)
                 }}
-                className="flex items-center gap-2 rounded-lg border border-white/5 bg-[#0e1b30] px-2 py-1.5 text-left transition hover:border-[#0ac8b9]/50 hover:bg-[#132540]"
+                onClick={() => {
+                  onChange(ch.name)
+                  setQuery(ch.name)
+                  setOpen(false)
+                }}
+                className="flex items-center gap-2 rounded-lg border border-white/5 bg-[#0e1b30] px-2 py-2 text-left transition hover:border-[#0ac8b9]/50 hover:bg-[#132540] active:bg-[#183052] sm:py-1.5"
               >
                 <ChampionAvatar champion={ch} size="sm" showTier />
                 <div className="min-w-0 flex-1">

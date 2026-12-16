@@ -11,7 +11,6 @@ const GUIDE_CACHE_KEY = 'hextech_last_champion_guide'
 function loadCachedGuide(): {
   champion: string
   band: string
-  enemyComp: string
   result: ChampionGuideOutput | null
 } {
   try {
@@ -21,21 +20,19 @@ function loadCachedGuide(): {
       return {
         champion: typeof parsed.champion === 'string' ? parsed.champion : '',
         band: typeof parsed.band === 'string' ? parsed.band : '',
-        enemyComp: typeof parsed.enemyComp === 'string' ? parsed.enemyComp : '',
         result: parsed.result ?? null,
       }
     }
   } catch {
     // 忽略存储读取异常
   }
-  return { champion: '', band: '', enemyComp: '', result: null }
+  return { champion: '', band: '', result: null }
 }
 
 export function ChampionGuideView({ catalog }: { catalog: CatalogIndex }) {
   const cached = useRef(loadCachedGuide())
   const [champion, setChampion] = useState(cached.current.champion)
   const [band, setBand] = useState(cached.current.band)
-  const [enemyComp, setEnemyComp] = useState(cached.current.enemyComp)
   const [loading, setLoading] = useState(false)
   const [progressChars, setProgressChars] = useState(0)
   const [result, setResult] = useState<ChampionGuideOutput | null>(cached.current.result)
@@ -43,14 +40,11 @@ export function ChampionGuideView({ catalog }: { catalog: CatalogIndex }) {
 
   useEffect(() => {
     try {
-      sessionStorage.setItem(
-        GUIDE_CACHE_KEY,
-        JSON.stringify({ champion, band, enemyComp, result }),
-      )
+      sessionStorage.setItem(GUIDE_CACHE_KEY, JSON.stringify({ champion, band, result }))
     } catch {
       // 忽略存储写入异常
     }
-  }, [champion, band, enemyComp, result])
+  }, [champion, band, result])
 
   const abortRef = useRef<AbortController | null>(null)
 
@@ -71,7 +65,6 @@ export function ChampionGuideView({ catalog }: { catalog: CatalogIndex }) {
         {
           champion: champ,
           band: band.trim(),
-          enemy_comp: enemyComp.trim(),
           stream: true,
         },
         {
@@ -91,17 +84,17 @@ export function ChampionGuideView({ catalog }: { catalog: CatalogIndex }) {
   }
 
   return (
-    <div className="mx-auto flex h-full max-w-5xl flex-col gap-5 overflow-y-auto pb-8 pr-1">
+    <div className="mx-auto flex h-full max-w-5xl flex-col gap-4 overflow-y-auto pb-6 pr-0.5 sm:gap-5 sm:pb-8 sm:pr-1">
       {/* 顶部查询表单 */}
-      <div className="hex-card rounded-2xl p-5 shadow-lg">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+      <div className="hex-card rounded-2xl p-3.5 shadow-lg sm:p-5">
+        <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2 sm:mb-4">
           <div>
-            <h2 className="flex items-center gap-2 text-lg font-bold text-[#f0e6d2]">
-              <BookOpen className="h-5 w-5 text-[#0ac8b9]" />
+            <h2 className="flex items-center gap-2 text-base font-bold text-[#f0e6d2] sm:text-lg">
+              <BookOpen className="h-4 w-4 text-[#0ac8b9] sm:h-5 sm:w-5" />
               单英雄结构化攻略工作台
             </h2>
             <p className="mt-0.5 text-xs text-slate-400">
-              聚焦「优先海克斯 · 核心联动 · 高胜率/整活出装」，首次查询自动同步最新 MCP 版本数据并沉淀本地 RAG
+              聚焦「优先海克斯 · 核心联动 · 高胜率/整活出装」，自动联动实时版本数据
             </p>
           </div>
           {catalog.raw.patch && (
@@ -111,25 +104,11 @@ export function ChampionGuideView({ catalog }: { catalog: CatalogIndex }) {
           )}
         </div>
 
-        <div className="grid gap-3 md:grid-cols-2">
-          <div>
-            <label className="mb-1.5 block text-xs font-medium text-[#c8aa6e]">
-              选择英雄 <span className="text-rose-400">*</span>
-            </label>
-            <ChampionPicker catalog={catalog} value={champion} onChange={setChampion} />
-          </div>
-
-          <div>
-            <label className="mb-1.5 block text-xs font-medium text-[#c8aa6e]">
-              敌方阵容特征（可选）
-            </label>
-            <input
-              value={enemyComp}
-              onChange={(e) => setEnemyComp(e.target.value)}
-              placeholder="例如：3坦克高护甲 / 多刺客强开 / 强奶妈回血"
-              className="w-full rounded-xl border border-[#c8aa6e]/30 bg-[#0b1527] px-3.5 py-2.5 text-sm text-[#f0e6d2] placeholder-slate-500 outline-none focus:border-[#0ac8b9]/65"
-            />
-          </div>
+        <div>
+          <label className="mb-1.5 block text-xs font-medium text-[#c8aa6e]">
+            选择英雄 <span className="text-rose-400">*</span>
+          </label>
+          <ChampionPicker catalog={catalog} value={champion} onChange={setChampion} />
         </div>
 
         {/* 4.0 乐队快选 */}
@@ -176,7 +155,7 @@ export function ChampionGuideView({ catalog }: { catalog: CatalogIndex }) {
             <button
               type="button"
               onClick={() => abortRef.current?.abort()}
-              className="inline-flex items-center gap-2 rounded-xl border border-rose-400/50 bg-rose-500/20 px-5 py-2.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/30"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-rose-400/50 bg-rose-500/20 px-5 py-2.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/30 sm:w-auto"
             >
               <Square className="h-3.5 w-3.5 fill-current" />
               取消生成
@@ -186,7 +165,7 @@ export function ChampionGuideView({ catalog }: { catalog: CatalogIndex }) {
               type="button"
               disabled={!champion.trim()}
               onClick={() => void handleGenerate()}
-              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#c8aa6e] via-[#d9bd82] to-[#b8924f] px-5 py-2.5 text-xs font-bold text-[#08101c] shadow-lg transition hover:brightness-110 disabled:opacity-40"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#c8aa6e] via-[#d9bd82] to-[#b8924f] px-5 py-2.5 text-xs font-bold text-[#08101c] shadow-lg transition hover:brightness-110 disabled:opacity-40 sm:w-auto"
             >
               <Sparkles className="h-4 w-4" />
               生成海克斯攻略卡片
