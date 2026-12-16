@@ -1,0 +1,119 @@
+# 生产环境容器编排（PostgreSQL+pgvector / Redis 7 / Go MCP / Go 主服务）
+# - 前端静态文件与反代复用宿主机 Nginx（监听 8088 端口，完全不影响宿主机 80 端口现有站点）
+# - 数据库、Redis 与 MCP 仅走 Docker 内网，主服务仅绑定 127.0.0.1:8080 供宿主机 Nginx 反代
+# - 支持按步骤启动：
+#     1) docker compose -f docker-compose.prod.yaml up -d postgres redis
+#     2) docker compose -f docker-compose.prod.yaml up -d --build mcp server
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: aram_ai_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required in .env}
+      POSTGRES_DB: ${DB_NAME:-lol}
+      TZ: Asia/Shanghai
+    ports:
+      - "5432:5432"
+    volumes:
+      - aram_pgdata:/var/lib/postgresql/data
+      - ./migrations/000001_init_extensions.sql:/docker-entrypoint-initdb.d/01_init_extensions.sql:ro
+      - ./migrations/000002_init_users_and_chat.sql:/docker-entrypoint-initdb.d/02_init_users_and_chat.sql:ro
+      - ./migrations/000003_init_attachments.sql:/docker-entrypoint-initdb.d/03_init_attachments.sql:ro
+      - ./migrations/000004_init_knowledge_base.sql:/docker-entrypoint-initdb.d/04_init_knowledge_base.sql:ro
+      - ./migrations/000005_knowledge_versioning.sql:/docker-entrypoint-initdb.d/05_knowledge_versioning.sql:ro
+      - ./migrations/000006_rbac_and_hybrid_rag.sql:/docker-entrypoint-initdb.d/06_rbac_and_hybrid_rag.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-lol}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - aram_net
+
+  redis:
+    image: redis:7-alpine
+    container_name: aram_ai_redis
+    restart: unless-stopped
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD is required in .env}", "--appendonly", "yes", "--maxmemory", "192mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - aram_redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"${REDIS_PASSWORD}\" ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - aram_net
+
+  mcp:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.runtime
+    image: aram-ai-backend:latest
+    container_name: aram_ai_mcp
+    restart: unless-stopped
+    command: ["/app/mcp-arammayhem", "-addr", "0.0.0.0:8081"]
+    env_file:
+      - .env
+    environment:
+      APP_ENV: prod
+      APP_DEBUG: "false"
+      REDIS_ADDR: redis:6379
+      MCP_ARAMMAYHEM_ADDR: 0.0.0.0:8081
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - aram_net
+
+  server:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.runtime
+    image: aram-ai-backend:latest
+    container_name: aram_ai_server
+    restart: unless-stopped
+    command: ["/app/server"]
+    env_file:
+      - .env
+    environment:
+      APP_ENV: prod
+      APP_DEBUG: "false"
+      SERVER_HOST: 0.0.0.0
+      SERVER_PORT: "8080"
+      AUTH_ENABLED: ${AUTH_ENABLED:-true}
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: ${DB_USER:-postgres}
+      DB_NAME: ${DB_NAME:-lol}
+      REDIS_ADDR: redis:6379
+      MCP_ARAMMAYHEM_ENDPOINT: http://mcp:8081/mcp
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - aram_uploads:/app/uploads
+      - aram_logs:/app/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mcp:
+        condition: service_started
+    networks:
+      - aram_net
+
+volumes:
+  aram_pgdata:
+  aram_redisdata:
+  aram_uploads:
+  aram_logs:
+
+networks:
+  aram_net:
+    driver: bridge

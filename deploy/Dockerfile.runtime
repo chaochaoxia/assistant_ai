@@ -1,0 +1,23 @@
+# 轻量运行时镜像（配合本地交叉编译产物 bin/ 使用，适合低内存云服务器秒级部署）
+FROM alpine:3.21
+
+WORKDIR /app
+
+RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.tencent.com/g' /etc/apk/repositories && \
+    apk add --no-cache ca-certificates tzdata && \
+    cp /usr/share/zoneinfo/Asia/Shanghai /etc/localtime && \
+    echo "Asia/Shanghai" > /etc/timezone
+
+COPY deploy/dist/bin/server /app/server
+COPY deploy/dist/bin/mcp-arammayhem /app/mcp-arammayhem
+COPY deploy/dist/bin/ingest /app/ingest
+COPY configs ./configs
+COPY prompts ./prompts
+COPY knowledge ./knowledge
+
+RUN chmod +x /app/server /app/mcp-arammayhem /app/ingest && \
+    mkdir -p /app/uploads /app/logs
+
+EXPOSE 8080 8081
+
+CMD ["/app/server"]
