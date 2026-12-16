@@ -1,6 +1,6 @@
 id: champion_guide
-name: LOL海克斯大乱斗4.0 - 单英雄核心攻略
-version: "2.0.0"
+name: LOL海克斯大乱斗 - 单英雄核心攻略
+version: "2.1.0"
 description: 聚焦单英雄的海克斯优先级、海克斯联动原理与出装路线（高胜率主推 + 1套整活流派），输出精简结构化JSON
 format: go_template
 include_system: system/lol_aram_expert.yaml
@@ -12,7 +12,7 @@ variables:
   - name: band
     required: false
     default: ""
-    description: 本局音乐季乐队机制（可选，仅作为选海克斯与出装参考）
+    description: 本局赛季专属机制（可选，仅作为选海克斯与出装参考）
   - name: enemy_comp
     required: false
     default: ""
@@ -20,19 +20,19 @@ variables:
   - name: reference_data
     required: false
     default: ""
-    description: 外部检索或工具查询注入的4.0实时参考数据（可选，供RAG/Agent使用）
+    description: 外部检索或工具查询注入的实时参考数据（可选，供RAG/Agent使用）
 messages:
   - role: placeholder
     key: history
     optional: true
   - role: user
     content: |
-      请为【{{ .champion }}】生成一份《英雄联盟》海克斯大乱斗 4.0（音乐季）的精简实战攻略，只聚焦三个核心问题：
+      请为【{{ .champion }}】生成一份《英雄联盟》海克斯大乱斗 {{ .season_label }}的精简实战攻略，只聚焦三个核心问题：
       1. 优先选什么海克斯（按棱彩 / 黄金 / 白银分位阶）
       2. 海克斯之间、以及海克斯与英雄技能/装备如何联动
       3. 装备怎么出（高胜率主推路线 + 1套整活流派）
       {{- if .band }}
-      【本局乐队参考】：{{ .band }}
+      【{{ .season_mechanic_label }}参考】：{{ .band }}
       {{- end }}
       {{- if .enemy_comp }}
       【敌方阵容参考】：{{ .enemy_comp }}（请在 situational_items 中重点针对）

@@ -134,6 +134,53 @@ func (d *Dictionary) MergeChampions(entries map[string]string) {
 	}
 }
 
+// SetBands 热更新当前大版本的专属机制/乐队映射与白名单（支持 4.0 -> 5.0 在线切换无需重启）。
+func (d *Dictionary) SetBands(aliases map[string]string, optionNames []string) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	next := make(map[string]string, len(aliases)+len(optionNames))
+	for _, name := range optionNames {
+		n := strings.TrimSpace(name)
+		if n != "" {
+			next[strings.ToLower(n)] = n
+		}
+	}
+	for k, v := range aliases {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		sv := strings.TrimSpace(v)
+		if lk != "" && sv != "" {
+			next[lk] = sv
+		}
+	}
+	d.bandsLower = next
+
+	seen := make(map[string]struct{}, len(d.fastPassTerms)+len(next)*2)
+	for _, t := range d.fastPassTerms {
+		seen[t] = struct{}{}
+	}
+	addTerm := func(s string) {
+		k := strings.ToLower(strings.TrimSpace(s))
+		if k == "" {
+			return
+		}
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			d.fastPassTerms = append(d.fastPassTerms, k)
+		}
+	}
+	for k, v := range next {
+		addTerm(k)
+		addTerm(v)
+	}
+	sort.Slice(d.fastPassTerms, func(i, j int) bool {
+		return len([]rune(d.fastPassTerms[i])) > len([]rune(d.fastPassTerms[j]))
+	})
+}
+
 // ContainsLOLKeyword 判断文本是否明确包含 LOL 领域实体或术语（用于 L1 白名单快通）。
 func (d *Dictionary) ContainsLOLKeyword(text string) (string, bool) {
 	if d == nil {

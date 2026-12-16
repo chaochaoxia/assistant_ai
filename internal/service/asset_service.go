@@ -64,6 +64,7 @@ type AssetService struct {
 	mu       sync.RWMutex
 	cached   *AssetCatalog
 	cachedAt time.Time
+	bands    []BandAsset
 }
 
 // NewAssetService 创建资源图标字典服务。
@@ -76,7 +77,33 @@ func NewAssetService(client *arammayhem.Client, baseURL string, dict *guard.Dict
 		client:  client,
 		baseURL: baseURL,
 		dict:    dict,
+		bands:   defaultBands(),
 	}
+}
+
+// SetBands 热更新当前激活赛季的专属机制/乐队选项（同步刷新内存缓存，零重启生效）。
+func (s *AssetService) SetBands(bands []BandAsset) {
+	if s == nil {
+		return
+	}
+	copied := make([]BandAsset, len(bands))
+	copy(copied, bands)
+	s.mu.Lock()
+	s.bands = copied
+	if s.cached != nil {
+		updated := *s.cached
+		updated.Bands = copied
+		s.cached = &updated
+	}
+	s.mu.Unlock()
+}
+
+func (s *AssetService) currentBands() []BandAsset {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	copied := make([]BandAsset, len(s.bands))
+	copy(copied, s.bands)
+	return copied
 }
 
 // GetCatalog 返回规范化后的全量英雄头像、海克斯图标与装备图标映射（带 10 分钟内存缓存 + Redis 底层缓存）。
@@ -223,7 +250,7 @@ func (s *AssetService) buildCatalog(idx *arammayhem.SearchIndex) *AssetCatalog {
 		Champions: champions,
 		Augments:  augments,
 		Items:     items,
-		Bands:     defaultBands(),
+		Bands:     s.currentBands(),
 	}
 }
 

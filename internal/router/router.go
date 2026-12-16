@@ -35,6 +35,7 @@ type Dependencies struct {
 	FileHandler      *handler.FileHandler
 	KnowledgeHandler *handler.KnowledgeHandler
 	AssetHandler     *handler.AssetHandler
+	SeasonHandler    *handler.SeasonHandler
 	Debug            bool
 }
 
@@ -126,6 +127,10 @@ func New(deps Dependencies) *gin.Engine {
 	if assetHandler == nil {
 		assetHandler = handler.NewAssetHandler(nil, deps.Logger)
 	}
+	seasonHandler := deps.SeasonHandler
+	if seasonHandler == nil {
+		seasonHandler = handler.NewSeasonHandler(nil, deps.Logger)
+	}
 
 	v1 := engine.Group("/api/v1")
 	{
@@ -138,6 +143,7 @@ func New(deps Dependencies) *gin.Engine {
 			response.OK(c, deps.PromptRegistry.List())
 		})
 		v1.GET("/assets/catalog", assetHandler.GetCatalog)
+		v1.GET("/season/active", seasonHandler.GetActive)
 		v1.GET("/models", func(c *gin.Context) {
 			response.OK(c, deps.ModelCatalog)
 		})
@@ -179,6 +185,15 @@ func New(deps Dependencies) *gin.Engine {
 				knowledge.DELETE("/documents/:id", knowledgeHandler.DeleteDocument)
 				knowledge.POST("/search", knowledgeHandler.Search)
 				knowledge.POST("/sync-patch", RequireAdminMiddleware(), knowledgeHandler.SyncPatch)
+			}
+
+			// 管理员大赛季版本配置与热切换（4.0 -> 5.0 零改代码生效）
+			adminSeasons := protected.Group("/admin/seasons")
+			adminSeasons.Use(RequireAdminMiddleware())
+			{
+				adminSeasons.GET("", seasonHandler.List)
+				adminSeasons.PUT("/:version", seasonHandler.Upsert)
+				adminSeasons.POST("/:version/activate", seasonHandler.Activate)
 			}
 
 			// 攻略生成与海克斯决策（支持可选 conversation_id 落库、截图识别及动态 MCP 联动）

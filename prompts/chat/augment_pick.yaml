@@ -1,6 +1,6 @@
 id: augment_pick
-name: LOL海克斯大乱斗4.0 - 局内海克斯三选一极速决策
-version: "2.0.0"
+name: LOL海克斯大乱斗 - 局内海克斯多选一极速决策
+version: "2.1.0"
 description: 局内选海克斯倒计时场景的极速决策模板，支持纯文本输入或直接上传局内截图识别，输出结构化JSON
 format: go_template
 include_system: system/lol_aram_expert.yaml
@@ -33,7 +33,7 @@ variables:
   - name: band
     required: false
     default: ""
-    description: 本局乐队机制（可选）
+    description: 本局赛季专属机制（可选）
   - name: enemy_comp
     required: false
     default: ""
@@ -41,14 +41,14 @@ variables:
   - name: reference_data
     required: false
     default: ""
-    description: 外部检索或工具查询注入的4.0海克斯实时数据（可选，供RAG/Agent使用）
+    description: 外部检索或工具查询注入的实时海克斯参考数据（可选，供RAG/Agent使用）
 messages:
   - role: placeholder
     key: history
     optional: true
   - role: user
     content: |
-      我正在打《英雄联盟》海克斯大乱斗 4.0（音乐季），请帮我做【局内海克斯三选一】极速决策（默认以高胜率吃分为首要目标；若某选项刚好胡出强力整活流派，请额外标注）。
+      我正在打《英雄联盟》海克斯大乱斗 {{ .season_label }}，请帮我做【局内海克斯多选一】极速决策（默认以高胜率吃分为首要目标；若某选项刚好胡出强力整活流派，请额外标注）。
       {{- if eq .has_images "true" }}
 
       【截图识图模式已开启】：
@@ -72,7 +72,7 @@ messages:
       - 已有装备：{{ .current_items }}
       {{- end }}
       {{- if .band }}
-      - 本局乐队：{{ .band }}
+      - {{ .season_mechanic_label }}：{{ .band }}
       {{- end }}
       {{- if .enemy_comp }}
       - 敌方阵容：{{ .enemy_comp }}

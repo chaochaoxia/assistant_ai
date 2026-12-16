@@ -114,6 +114,7 @@ func main() {
 		convRepo      repo.ConversationRepository
 		attRepo       repo.AttachmentRepository
 		knowledgeRepo repo.KnowledgeRepository
+		seasonRepo    repo.SeasonRepository
 	)
 	if strings.EqualFold(cfg.App.Env, "prod") || strings.TrimSpace(cfg.Database.Password) != "" {
 		if err := cfg.ValidateDatabase(); err != nil {
@@ -139,6 +140,7 @@ func main() {
 		convRepo = repo.NewConversationRepository(db)
 		attRepo = repo.NewAttachmentRepository(db)
 		knowledgeRepo = repo.NewKnowledgeRepository(db)
+		seasonRepo = repo.NewSeasonRepository(db)
 		log.Info("postgres connected and repositories initialized",
 			zap.String("host", cfg.Database.Host),
 			zap.Int("port", cfg.Database.Port),
@@ -462,6 +464,8 @@ func main() {
 		log,
 	)
 	assetSvc := service.NewAssetService(aramAssetClient, cfg.MCP.AramMayhem.BaseURL, dict)
+	seasonSvc := service.NewSeasonService(seasonRepo, promptReg, dict, assetSvc, log)
+	_ = seasonSvc.Init(context.Background())
 	// 启动时异步预热全量 173 位英雄图标字典，同步扩充 InputGuard 与 QueryOptimizer 的英雄白名单
 	go func() {
 		warmCtx, warmCancel := context.WithTimeout(watcherCtx, 10*time.Second)
@@ -573,6 +577,7 @@ func main() {
 		FileHandler:      handler.NewFileHandler(fileSvc, log),
 		KnowledgeHandler: handler.NewKnowledgeHandler(knowledgeSvc, log),
 		AssetHandler:     handler.NewAssetHandler(assetSvc, log),
+		SeasonHandler:    handler.NewSeasonHandler(seasonSvc, log),
 		Debug:            cfg.App.Debug,
 	})
 

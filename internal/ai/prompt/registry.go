@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	einoPrompt "github.com/cloudwego/eino/components/prompt"
 	"github.com/cloudwego/eino/schema"
@@ -22,10 +23,37 @@ type LoadedTemplate struct {
 	variables map[string]VariableSpec
 }
 
+// SeasonContext 承载当前激活大版本的提示词动态变量（支持运行时热切换，例如 4.0 -> 5.0 零改代码生效）。
+type SeasonContext struct {
+	Version         string // 如 "4.0" / "5.0"
+	SeasonName      string // 如 "音乐季"（可为空）
+	SeasonLabel     string // 如 "4.0（音乐季）" / "5.0"
+	MechanicLabel   string // 如 "4.0 乐队机制"（可为空）
+	MechanicDesc    string // 如 "八大音乐乐队全局机制"（可为空）
+	RemovedAugments string // 如 "暴击飞弹、位面转移、空投熊、大招工具人"
+	ExtraRules      string // 赛季特例补充规则（可为空）
+}
+
+// DefaultSeasonContext 返回内置 4.0（音乐季）默认提示词上下文。
+func DefaultSeasonContext() SeasonContext {
+	return SeasonContext{
+		Version:         "4.0",
+		SeasonName:      "音乐季",
+		SeasonLabel:     "4.0（音乐季）",
+		MechanicLabel:   "4.0 乐队机制",
+		MechanicDesc:    "八大音乐乐队全局机制",
+		RemovedAugments: "暴击飞弹、位面转移、空投熊、大招工具人",
+		ExtraRules:      "",
+	}
+}
+
 // Registry 管理所有从 prompts/ 目录加载的提示词模板。
 type Registry struct {
 	rootDir   string
 	templates map[string]*LoadedTemplate
+
+	seasonMu sync.RWMutex
+	season   SeasonContext
 }
 
 // LoadFromDir 扫描指定目录（如 "prompts"）下的所有 YAML 模板，解析依赖并构建 Eino ChatTemplate。
@@ -81,6 +109,7 @@ func LoadFromDir(dir string) (*Registry, error) {
 	reg := &Registry{
 		rootDir:   resolvedDir,
 		templates: make(map[string]*LoadedTemplate, len(relPaths)),
+		season:    DefaultSeasonContext(),
 	}
 
 	for _, rel := range relPaths {
@@ -157,7 +186,41 @@ func (r *Registry) List() []TemplateMeta {
 	return metas
 }
 
-// Format 校验必填变量、填充可选变量默认值，并渲染为 Eino []*schema.Message。
+// SetSeasonContext 热更新全局激活赛季上下文，所有后续 Prompt 渲染立即生效（线程安全）。
+func (r *Registry) SetSeasonContext(sc SeasonContext) {
+	if r == nil {
+		return
+	}
+	if strings.TrimSpace(sc.Version) == "" {
+		sc.Version = "4.0"
+	}
+	if strings.TrimSpace(sc.SeasonLabel) == "" {
+		if strings.TrimSpace(sc.SeasonName) != "" {
+			sc.SeasonLabel = sc.Version + "（" + strings.TrimSpace(sc.SeasonName) + "）"
+		} else {
+			sc.SeasonLabel = sc.Version
+		}
+	}
+	r.seasonMu.Lock()
+	r.season = sc
+	r.seasonMu.Unlock()
+}
+
+// SeasonContext 返回当前生效的赛季提示词上下文。
+func (r *Registry) SeasonContext() SeasonContext {
+	if r == nil {
+		return DefaultSeasonContext()
+	}
+	r.seasonMu.RLock()
+	sc := r.season
+	r.seasonMu.RUnlock()
+	if strings.TrimSpace(sc.Version) == "" {
+		return DefaultSeasonContext()
+	}
+	return sc
+}
+
+// Format 校验必填变量、自动注入当前激活赛季变量与可选默认值，并渲染为 Eino []*schema.Message。
 func (r *Registry) Format(ctx context.Context, id string, vars map[string]any) ([]*schema.Message, error) {
 	tmpl, err := r.Get(id)
 	if err != nil {
@@ -168,12 +231,33 @@ func (r *Registry) Format(ctx context.Context, id string, vars map[string]any) (
 	if err != nil {
 		return nil, fmt.Errorf("template %q variable check failed: %w", id, err)
 	}
+	r.injectSeasonVars(prepared)
 
 	msgs, err := tmpl.Template.Format(ctx, prepared)
 	if err != nil {
 		return nil, fmt.Errorf("format template %q failed: %w", id, err)
 	}
 	return msgs, nil
+}
+
+func (r *Registry) injectSeasonVars(dst map[string]any) {
+	sc := r.SeasonContext()
+	setIfMissing := func(key, val string) {
+		if existing, ok := dst[key]; !ok || isEmptyValue(existing) {
+			dst[key] = val
+		}
+	}
+	setIfMissing("season_version", sc.Version)
+	setIfMissing("season_name", sc.SeasonName)
+	setIfMissing("season_label", sc.SeasonLabel)
+	mechLabel := strings.TrimSpace(sc.MechanicLabel)
+	if mechLabel == "" {
+		mechLabel = "本局赛季机制"
+	}
+	setIfMissing("season_mechanic_label", mechLabel)
+	setIfMissing("season_mechanic_desc", strings.TrimSpace(sc.MechanicDesc))
+	setIfMissing("removed_augments", strings.TrimSpace(sc.RemovedAugments))
+	setIfMissing("season_extra_rules", strings.TrimSpace(sc.ExtraRules))
 }
 
 // FormatChampionGuide 渲染单英雄完整攻略的提示词消息列表。

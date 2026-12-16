@@ -89,5 +89,6 @@ func AutoMigrate(db *gorm.DB) error {
 		&model.Conversation{},
 		&model.Message{},
 		&model.Attachment{},
+		&model.SeasonProfileRow{},
 	)
 }

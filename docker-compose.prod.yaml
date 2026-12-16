@@ -25,6 +25,7 @@ services:
       - ./migrations/000004_init_knowledge_base.sql:/docker-entrypoint-initdb.d/04_init_knowledge_base.sql:ro
       - ./migrations/000005_knowledge_versioning.sql:/docker-entrypoint-initdb.d/05_knowledge_versioning.sql:ro
       - ./migrations/000006_rbac_and_hybrid_rag.sql:/docker-entrypoint-initdb.d/06_rbac_and_hybrid_rag.sql:ro
+      - ./migrations/000007_season_profiles.sql:/docker-entrypoint-initdb.d/07_season_profiles.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-lol}"]
       interval: 5s
