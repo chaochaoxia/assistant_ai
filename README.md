@@ -15,7 +15,7 @@
 
 **简体中文** | [English](./README_EN.md)
 
-[📖 产品文档 (PRD)](./docs/PRODUCT.md) · [🏗️ 技术实现文档](./docs/ARCHITECTURE.md) · [🚀 快速开始](#-快速开始) · [🔌 API 速查](#-核心-api-接口)
+[📖 产品文档 (PRD)](./docs/PRODUCT.md) · [🏗️ 技术实现文档](./docs/ARCHITECTURE.md) · [📸 页面示例](#-实际页面示例) · [🚀 快速开始](#-快速开始) · [🔌 API 速查](#-核心-api-接口)
 
 </div>
 
@@ -26,6 +26,24 @@
 **Hextech ARAM 4.0 AI Assistant**（作者：**Chase**）是一款面向《英雄联盟》海克斯大乱斗 4.0 版本的全栈 AI 实战助手。
 
 针对大乱斗 4.0 **海克斯机制繁多、联动流派复杂、版本每两周更新、局内选卡时间极短** 等痛点，本项目打通了「**实时版本数据采集（MCP） → 本地混合向量知识库（Hybrid RAG） → 多模态识图决策 → 结构化图文卡片渲染**」完整闭环，同时兼容 **PC 桌面端、平板、折叠屏与 iOS/Android 手机端**，帮助玩家在选卡和出装瞬间做出高胜率或快乐整活决策。
+
+---
+
+## 📸 实际页面示例
+
+### 💬 实战多轮对话（图文内联徽章 + 抽象双引擎下拉切换）
+![实战对话工作台](./docs/images/chat-desktop.png)
+
+### 📖 单英雄结构化攻略卡片（分位阶优先海克斯 + 核心联动流派 + 双流出装）
+![单英雄结构化攻略](./docs/images/guide-desktop.png)
+
+### ⚡ 局内海克斯多选一极速决策（已有海克斯多选联动 + 首选锁卡与逐项评分）
+![局内海克斯多选一决策](./docs/images/augment-pick-desktop.png)
+
+### 📱 手机端全机型响应式适配（底部原生三 Tab + 侧滑会话抽屉 + 安全区适配）
+<p align="center">
+  <img src="./docs/images/mobile-preview.png" alt="手机端响应式界面" width="340" />
+</p>
 
 ---
 

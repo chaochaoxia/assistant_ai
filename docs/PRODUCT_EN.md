@@ -48,6 +48,8 @@
   - Underlying vendor/model identifiers are completely abstracted away from the client. Supports click/tap dropdown and desktop scroll-wheel switching with `localStorage` persistence.
 - **Conversation Management**: Create, auto-title, rename, and soft-delete conversations; persistent sidebar on desktop, slide-over history drawer on mobile/tablet.
 
+![Live Chat Workbench](./images/chat-desktop.png)
+
 ### 3.2 Structured Champion Guide Workbench
 
 - **Streamlined Input**: Pick a champion (fuzzy search across 173 champions by Chinese/English names & community aliases, plus one-click hot picks) and optionally select a 4.0 Band mechanic.
@@ -58,6 +60,8 @@
   4. **Dual Build Paths**: High-Winrate Build (starters, boots, core sequence, situational pivots) side-by-side with a Fun Off-Meta Build (prerequisite augments, core items, gameplay loop, and risk callouts).
 - **Tab State Keep-Alive**: Switching between tabs preserves active guide cards, uploads, and ongoing streams without losing state.
 
+![Champion Guide Card](./images/guide-desktop.png)
+
 ### 3.3 In-Game Augment Multi-Pick Workbench
 
 - **Dual Input Modes**:
@@ -67,6 +71,8 @@
   - Highlighted **Best Pick** banner and explicit **Lock vs. Reroll** recommendation;
   - Per-option 0–10 score bars, verdicts, and ranking order;
   - Follow-up item recommendations and fun-build pivot cues.
+
+![Augment Multi-Pick Decision](./images/augment-pick-desktop.png)
 
 ### 3.4 Knowledge Base & Patch Lifecycle
 
@@ -84,6 +90,10 @@ Designed for **iPhones (SE through notched / Dynamic Island), Android phones, fo
 - **Dynamic Viewport & Safe Areas**: Uses `100dvh` + `viewport-fit=cover` + safe-area insets so mobile browser bars and home indicators never clip the chat composer.
 - **Mobile Bottom Navigation**: Below `768px`, the top navigation condenses to a single row and primary tabs move to a thumb-reachable bottom bar.
 - **Touch Ergonomics**: Enforces `16px` mobile inputs to prevent iOS Safari focus zoom, enables `touch-action: manipulation`, provides tap-to-toggle tooltips, and wraps Markdown tables in horizontal scroll containers.
+
+<p align="center">
+  <img src="./images/mobile-preview.png" alt="Mobile Responsive UI" width="320" />
+</p>
 
 ---
 

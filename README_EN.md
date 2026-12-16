@@ -15,7 +15,7 @@
 
 [简体中文](./README.md) | **English**
 
-[📖 Product Spec (PRD)](./docs/PRODUCT_EN.md) · [🏗️ Technical Architecture](./docs/ARCHITECTURE_EN.md) · [🚀 Quick Start](#-quick-start) · [🔌 API Reference](#-core-api-endpoints)
+[📖 Product Spec (PRD)](./docs/PRODUCT_EN.md) · [🏗️ Technical Architecture](./docs/ARCHITECTURE_EN.md) · [📸 Screenshots](#-screenshots) · [🚀 Quick Start](#-quick-start) · [🔌 API Reference](#-core-api-endpoints)
 
 </div>
 
@@ -26,6 +26,24 @@
 **Hextech ARAM 4.0 AI Assistant** (created by **Chase**) is a full-stack AI gaming copilot tailored specifically for *League of Legends: Hextech ARAM 4.0*.
 
 Because Hextech ARAM 4.0 features hundreds of augments, complex synergy builds, bi-weekly balance patches, and razor-thin in-game selection timers, this project unifies **Real-Time Patch Data Collection (MCP) → Hybrid Vector Knowledge Base (RAG) → Multimodal Screenshot Analysis → Rich Icon-Rendered Strategy Cards** into a single cohesive workflow. The responsive web UI works seamlessly across **desktops, tablets, foldables, and iOS/Android smartphones**, helping players make optimal high-winrate or fun off-meta decisions in seconds.
+
+---
+
+## 📸 Screenshots
+
+### 💬 Live Multi-Turn Chat (Inline Entity Icon Pills & Opaque Engine Switcher)
+![Live Chat Workbench](./docs/images/chat-desktop.png)
+
+### 📖 Structured Champion Guide (Tiered Priority Augments, Synergy Combos & Dual Builds)
+![Champion Guide Card](./docs/images/guide-desktop.png)
+
+### ⚡ In-Game Augment Multi-Pick (Owned Augments Multi-Select & Instant Lock Scoring)
+![Augment Multi-Pick Decision](./docs/images/augment-pick-desktop.png)
+
+### 📱 Mobile Responsive Experience (Native Bottom Tabs, Safe-Area & Slide-Over Drawer)
+<p align="center">
+  <img src="./docs/images/mobile-preview.png" alt="Mobile Responsive UI" width="340" />
+</p>
 
 ---
 
