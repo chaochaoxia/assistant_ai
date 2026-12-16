@@ -1,30 +1,76 @@
 import { useEffect, useState } from 'react'
 import {
   AlertCircle,
+  CheckCircle2,
   Database,
   Loader2,
   Plus,
   RefreshCw,
+  Save,
   Search,
+  SlidersHorizontal,
   Trash2,
   X,
 } from 'lucide-react'
 import { api } from '../lib/api'
-import type { KnowledgeDocument, RetrievedChunk, User } from '../types/api'
+import type { KnowledgeDocument, RetrievedChunk, SeasonProfile, User } from '../types/api'
+
+function formatOptionsText(opts: { name: string; desc: string }[]): string {
+  return (opts || []).map((o) => (o.desc ? `${o.name}|${o.desc}` : o.name)).join('\n')
+}
+
+function parseOptionsText(raw: string): { name: string; desc: string }[] {
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const idx = line.indexOf('|')
+      if (idx === -1) return { name: line, desc: '' }
+      return { name: line.slice(0, idx).trim(), desc: line.slice(idx + 1).trim() }
+    })
+    .filter((o) => o.name)
+}
+
+function formatAliasesText(aliases: Record<string, string>): string {
+  return Object.entries(aliases || {})
+    .map(([k, v]) => `${k}=${v}`)
+    .join('\n')
+}
+
+function parseAliasesText(raw: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    const idx = trimmed.indexOf('=')
+    if (idx > 0) {
+      const k = trimmed.slice(0, idx).trim()
+      const v = trimmed.slice(idx + 1).trim()
+      if (k && v) out[k] = v
+    }
+  }
+  return out
+}
 
 export function KnowledgeModal({
   open,
   onClose,
   user,
   authEnabled,
+  season,
+  onSeasonUpdated,
   onPatchSynced,
 }: {
   open: boolean
   onClose: () => void
   user: User | null
   authEnabled: boolean
+  season: SeasonProfile
+  onSeasonUpdated: (next: SeasonProfile) => void
   onPatchSynced: () => void
 }) {
+  const [modalTab, setModalTab] = useState<'kb' | 'season'>('kb')
   const [docs, setDocs] = useState<KnowledgeDocument[]>([])
   const [loading, setLoading] = useState(false)
   const [syncing, setSyncing] = useState(false)
@@ -38,7 +84,37 @@ export function KnowledgeModal({
   const [submitting, setSubmitting] = useState(false)
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
 
+  // 大版本赛季配置状态（仅管理员可见）
+  const [seasons, setSeasons] = useState<SeasonProfile[]>([])
+  const [loadingSeasons, setLoadingSeasons] = useState(false)
+  const [savingSeason, setSavingSeason] = useState(false)
+  const [editVersion, setEditVersion] = useState(season.version)
+  const [editSeasonName, setEditSeasonName] = useState(season.season_name)
+  const [editAppTitle, setEditAppTitle] = useState(season.app_title)
+  const [editChatTitle, setEditChatTitle] = useState(season.chat_title)
+  const [editMechLabel, setEditMechLabel] = useState(season.mechanic_label)
+  const [editMechDesc, setEditMechDesc] = useState(season.mechanic_desc)
+  const [editMechOptions, setEditMechOptions] = useState(formatOptionsText(season.mechanic_options))
+  const [editMechAliases, setEditMechAliases] = useState(formatAliasesText(season.mechanic_aliases))
+  const [editRemoved, setEditRemoved] = useState((season.removed_augments || []).join('、'))
+  const [editExtraRules, setEditExtraRules] = useState(season.extra_rules || '')
+  const [editQuickPrompts, setEditQuickPrompts] = useState((season.quick_prompts || []).join('\n'))
+
   const isAdmin = !authEnabled || user?.role === 'admin'
+
+  const fillSeasonForm = (sp: SeasonProfile) => {
+    setEditVersion(sp.version)
+    setEditSeasonName(sp.season_name || '')
+    setEditAppTitle(sp.app_title || '')
+    setEditChatTitle(sp.chat_title || '')
+    setEditMechLabel(sp.mechanic_label || '')
+    setEditMechDesc(sp.mechanic_desc || '')
+    setEditMechOptions(formatOptionsText(sp.mechanic_options || []))
+    setEditMechAliases(formatAliasesText(sp.mechanic_aliases || {}))
+    setEditRemoved((sp.removed_augments || []).join('、'))
+    setEditExtraRules(sp.extra_rules || '')
+    setEditQuickPrompts((sp.quick_prompts || []).join('\n'))
+  }
 
   const loadDocs = async () => {
     setLoading(true)
@@ -52,14 +128,122 @@ export function KnowledgeModal({
     }
   }
 
+  const loadSeasons = async () => {
+    if (!isAdmin) return
+    setLoadingSeasons(true)
+    try {
+      const res = await api.listSeasons()
+      const list = res.items || []
+      setSeasons(list)
+      const active = list.find((x) => x.is_active) || list[0]
+      if (active) fillSeasonForm(active)
+    } catch (err) {
+      setBanner({ type: 'err', text: err instanceof Error ? err.message : '加载赛季配置失败' })
+    } finally {
+      setLoadingSeasons(false)
+    }
+  }
+
   useEffect(() => {
     if (open) {
       setBanner(null)
       void loadDocs()
+      if (isAdmin) {
+        void loadSeasons()
+      } else {
+        setModalTab('kb')
+      }
     }
-  }, [open])
+  }, [open, isAdmin])
 
   if (!open) return null
+
+  const handleSaveSeason = async (activateNow: boolean) => {
+    const ver = editVersion.trim()
+    if (!ver) {
+      setBanner({ type: 'err', text: '请先填写大版本号（如 4.0 或 5.0）' })
+      return
+    }
+    setSavingSeason(true)
+    setBanner(null)
+    try {
+      const saved = await api.saveSeason(ver, {
+        season_name: editSeasonName.trim(),
+        app_title: editAppTitle.trim() || `海克斯大乱斗 ${ver} AI 攻略助手`,
+        chat_title: editChatTitle.trim() || `海克斯大乱斗 ${ver} 实战对话助手`,
+        mechanic_label: editMechLabel.trim(),
+        mechanic_desc: editMechDesc.trim(),
+        mechanic_options: parseOptionsText(editMechOptions),
+        mechanic_aliases: parseAliasesText(editMechAliases),
+        removed_augments: editRemoved
+          .split(/[,，、\r\n]+/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+        extra_rules: editExtraRules.trim(),
+        quick_prompts: editQuickPrompts
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+        activate: activateNow,
+      })
+      if (saved.is_active) {
+        onSeasonUpdated(saved)
+      }
+      setBanner({
+        type: 'ok',
+        text: saved.is_active
+          ? `大版本 ${saved.version} 已保存并实时热生效（前端标题、赛季机制与全部提示词已同步切换）`
+          : `大版本 ${saved.version} 草稿已保存`,
+      })
+      await loadSeasons()
+      fillSeasonForm(saved)
+    } catch (err) {
+      setBanner({ type: 'err', text: err instanceof Error ? err.message : '保存赛季配置失败' })
+    } finally {
+      setSavingSeason(false)
+    }
+  }
+
+  const handleActivateSeason = async (ver: string) => {
+    setSavingSeason(true)
+    setBanner(null)
+    try {
+      const activated = await api.activateSeason(ver)
+      onSeasonUpdated(activated)
+      setBanner({
+        type: 'ok',
+        text: `已热切换到大版本 ${activated.version}（${activated.app_title}），前后端与提示词即时生效`,
+      })
+      await loadSeasons()
+      fillSeasonForm(activated)
+    } catch (err) {
+      setBanner({ type: 'err', text: err instanceof Error ? err.message : '切换激活赛季失败' })
+    } finally {
+      setSavingSeason(false)
+    }
+  }
+
+  const handleCreateDraft = () => {
+    setEditVersion('5.0')
+    setEditSeasonName('')
+    setEditAppTitle('海克斯大乱斗 5.0 AI 攻略助手')
+    setEditChatTitle('海克斯大乱斗 5.0 实战对话助手')
+    setEditMechLabel('')
+    setEditMechDesc('')
+    setEditMechOptions('')
+    setEditMechAliases('')
+    setEditRemoved('')
+    setEditExtraRules('')
+    setEditQuickPrompts(
+      [
+        '当前最新版本 S 级胜率最高的前 5 名英雄是谁？',
+        '卡莎拿到核心棱彩海克斯后怎么出装？',
+        '5.0 新版本有哪些最强势的海克斯联动套路？',
+        '当前版本有哪些已经移除的旧海克斯要注意避坑？',
+      ].join('\n'),
+    )
+    setBanner(null)
+  }
 
   const handleSyncPatch = async () => {
     setSyncing(true)
@@ -134,12 +318,45 @@ export function KnowledgeModal({
         className="hex-card flex max-h-[90dvh] w-full max-w-3xl flex-col rounded-2xl shadow-2xl"
       >
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#c8aa6e]/20 px-3.5 py-3 sm:px-5 sm:py-4">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Database className="h-4 w-4 text-[#0ac8b9] sm:h-5 sm:w-5" />
-            <h3 className="text-sm font-bold text-[#f0e6d2] sm:text-base">混合 RAG 知识库与版本管理</h3>
+            <h3 className="text-sm font-bold text-[#f0e6d2] sm:text-base">知识库与版本中心</h3>
+            {isAdmin && (
+              <div className="ml-1 inline-flex rounded-lg border border-white/10 bg-[#081120] p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalTab('kb')
+                    setBanner(null)
+                  }}
+                  className={`rounded-md px-2.5 py-1 font-medium transition ${
+                    modalTab === 'kb'
+                      ? 'bg-[#0ac8b9]/20 text-[#5eead4]'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  知识库
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalTab('season')
+                    setBanner(null)
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
+                    modalTab === 'season'
+                      ? 'bg-[#c8aa6e]/20 text-[#f0d89d]'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <SlidersHorizontal className="h-3 w-3" />
+                  大版本配置 ({season.version})
+                </button>
+              </div>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            {isAdmin && (
+            {modalTab === 'kb' && isAdmin && (
               <button
                 type="button"
                 onClick={() => void handleSyncPatch()}
@@ -150,14 +367,16 @@ export function KnowledgeModal({
                 同步版本
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setShowAdd((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-lg border border-[#c8aa6e]/40 bg-[#c8aa6e]/15 px-2.5 py-1.5 text-xs font-semibold text-[#f0d89d] hover:bg-[#c8aa6e]/25 sm:px-3"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              新增笔记
-            </button>
+            {modalTab === 'kb' && (
+              <button
+                type="button"
+                onClick={() => setShowAdd((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#c8aa6e]/40 bg-[#c8aa6e]/15 px-2.5 py-1.5 text-xs font-semibold text-[#f0d89d] hover:bg-[#c8aa6e]/25 sm:px-3"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                新增笔记
+              </button>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -181,6 +400,218 @@ export function KnowledgeModal({
               <span>{banner.text}</span>
             </div>
           )}
+
+          {modalTab === 'season' && isAdmin ? (
+            <div className="space-y-4">
+              {/* 已配置赛季版本列表 + 一键切换 */}
+              <div className="rounded-xl border border-[#c8aa6e]/25 bg-[#081222] p-3.5">
+                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#c8aa6e]">
+                    已配置大版本（修改或切换后，前端标题、赛季机制与 6 份提示词即时热生效）
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCreateDraft}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#0ac8b9]/45 bg-[#0ac8b9]/15 px-2.5 py-1 text-xs font-semibold text-[#5eead4] hover:bg-[#0ac8b9]/25"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    新建大版本 (如 5.0)
+                  </button>
+                </div>
+
+                {loadingSeasons ? (
+                  <div className="flex items-center gap-2 py-2 text-xs text-slate-400">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    加载赛季配置...
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    {seasons.map((sp) => (
+                      <div
+                        key={sp.version}
+                        className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs ${
+                          sp.version === editVersion
+                            ? 'border-[#0ac8b9] bg-[#0e263b] text-[#f0e6d2]'
+                            : 'border-white/10 bg-[#0d192c] text-slate-300'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => fillSeasonForm(sp)}
+                          className="inline-flex items-center gap-1.5 font-semibold"
+                        >
+                          <span>{sp.version}</span>
+                          {sp.season_name && <span className="text-slate-400">({sp.season_name})</span>}
+                        </button>
+                        {sp.is_active ? (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                            <CheckCircle2 className="h-3 w-3" />
+                            当前生效
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={savingSeason}
+                            onClick={() => void handleActivateSeason(sp.version)}
+                            className="rounded bg-[#c8aa6e]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#f0d89d] hover:bg-[#c8aa6e]/35"
+                          >
+                            激活
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* 赛季参数表单 */}
+              <div className="space-y-3 rounded-xl border border-white/10 bg-[#081222] p-4 text-xs">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[#c8aa6e]">大版本号 *</label>
+                    <input
+                      value={editVersion}
+                      onChange={(e) => setEditVersion(e.target.value)}
+                      placeholder="例如：4.0 或 5.0"
+                      className="w-full rounded-lg border border-white/10 bg-[#0e1b30] px-3 py-2 text-[#f0e6d2] outline-none focus:border-[#0ac8b9]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[#c8aa6e]">赛季主题副标题（可选）</label>
+                    <input
+                      value={editSeasonName}
+                      onChange={(e) => setEditSeasonName(e.target.value)}
+                      placeholder="例如：音乐季 / 符文纪元"
+                      className="w-full rounded-lg border border-white/10 bg-[#0e1b30] px-3 py-2 text-[#f0e6d2] outline-none focus:border-[#0ac8b9]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[#c8aa6e]">站点主标题（顶栏 & 浏览器标签）</label>
+                    <input
+                      value={editAppTitle}
+                      onChange={(e) => setEditAppTitle(e.target.value)}
+                      placeholder="海克斯大乱斗 5.0 AI 攻略助手"
+                      className="w-full rounded-lg border border-white/10 bg-[#0e1b30] px-3 py-2 text-[#f0e6d2] outline-none focus:border-[#0ac8b9]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[#c8aa6e]">实战对话欢迎页标题</label>
+                    <input
+                      value={editChatTitle}
+                      onChange={(e) => setEditChatTitle(e.target.value)}
+                      placeholder="海克斯大乱斗 5.0 实战对话助手"
+                      className="w-full rounded-lg border border-white/10 bg-[#0e1b30] px-3 py-2 text-[#f0e6d2] outline-none focus:border-[#0ac8b9]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[#c8aa6e]">赛季专属机制标题（留空则隐藏）</label>
+                    <input
+                      value={editMechLabel}
+                      onChange={(e) => setEditMechLabel(e.target.value)}
+                      placeholder="例如：4.0 乐队机制 / 5.0 阵营羁绊"
+                      className="w-full rounded-lg border border-white/10 bg-[#0e1b30] px-3 py-2 text-[#f0e6d2] outline-none focus:border-[#0ac8b9]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[#c8aa6e]">机制总述（注入提示词角色设定）</label>
+                    <input
+                      value={editMechDesc}
+                      onChange={(e) => setEditMechDesc(e.target.value)}
+                      placeholder="例如：八大音乐乐队全局机制"
+                      className="w-full rounded-lg border border-white/10 bg-[#0e1b30] px-3 py-2 text-[#f0e6d2] outline-none focus:border-[#0ac8b9]"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[#c8aa6e]">
+                      赛季机制选项（每行「名称|说明」，清空则隐藏前端选区）
+                    </label>
+                    <textarea
+                      rows={4}
+                      value={editMechOptions}
+                      onChange={(e) => setEditMechOptions(e.target.value)}
+                      placeholder={'K/DA|抢卡与高频刷新乐队\n五杀摇滚|单技能极效强化乐队'}
+                      className="w-full rounded-lg border border-white/10 bg-[#0e1b30] p-2.5 text-[#f0e6d2] outline-none focus:border-[#0ac8b9]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[#c8aa6e]">
+                      机制外号/别名映射（每行「别名=标准名」，同步拦截器词典）
+                    </label>
+                    <textarea
+                      rows={4}
+                      value={editMechAliases}
+                      onChange={(e) => setEditMechAliases(e.target.value)}
+                      placeholder={'五杀=五杀摇滚\nkda=K/DA'}
+                      className="w-full rounded-lg border border-white/10 bg-[#0e1b30] p-2.5 text-[#f0e6d2] outline-none focus:border-[#0ac8b9]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[#c8aa6e]">
+                    当前版本已移除海克斯避坑清单（顿号 / 逗号 / 换行分隔，自动注入防幻觉提示词）
+                  </label>
+                  <input
+                    value={editRemoved}
+                    onChange={(e) => setEditRemoved(e.target.value)}
+                    placeholder="暴击飞弹、位面转移、空投熊、大招工具人"
+                    className="w-full rounded-lg border border-white/10 bg-[#0e1b30] px-3 py-2 text-[#f0e6d2] outline-none focus:border-[#0ac8b9]"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[#c8aa6e]">
+                    赛季特别提示词规则（可选，自动追加到所有攻略与对话 System Prompt）
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={editExtraRules}
+                    onChange={(e) => setEditExtraRules(e.target.value)}
+                    placeholder="例如：5.0 新增双棱彩连选机制，请优先评估连选收益..."
+                    className="w-full rounded-lg border border-white/10 bg-[#0e1b30] p-2.5 text-[#f0e6d2] outline-none focus:border-[#0ac8b9]"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[#c8aa6e]">对话首页快捷提问（每行一条）</label>
+                  <textarea
+                    rows={3}
+                    value={editQuickPrompts}
+                    onChange={(e) => setEditQuickPrompts(e.target.value)}
+                    className="w-full rounded-lg border border-white/10 bg-[#0e1b30] p-2.5 text-[#f0e6d2] outline-none focus:border-[#0ac8b9]"
+                  />
+                </div>
+
+                <div className="flex flex-wrap justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={savingSeason}
+                    onClick={() => void handleSaveSeason(false)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:bg-white/10 disabled:opacity-50"
+                  >
+                    仅保存草稿
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingSeason}
+                    onClick={() => void handleSaveSeason(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#0ac8b9] to-[#0891b2] px-4 py-2 text-xs font-bold text-[#04101c] hover:brightness-110 disabled:opacity-50"
+                  >
+                    {savingSeason ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Save className="h-3.5 w-3.5" />
+                    )}
+                    保存并立即热生效
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
 
           {showAdd && (
             <div className="space-y-2.5 rounded-xl border border-[#c8aa6e]/30 bg-[#081222] p-4">
@@ -339,6 +770,8 @@ export function KnowledgeModal({
               </div>
             )}
           </div>
+            </>
+          )}
         </div>
       </div>
     </div>

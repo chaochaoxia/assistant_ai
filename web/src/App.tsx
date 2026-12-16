@@ -16,7 +16,36 @@ import { ChatView } from './components/ChatView'
 import { KnowledgeModal } from './components/KnowledgeModal'
 import { api, getToken, setToken } from './lib/api'
 import { CatalogIndex, EMPTY_CATALOG } from './lib/catalog'
-import type { AssetCatalog, HealthStatus, ModelCatalog, User } from './types/api'
+import type { AssetCatalog, HealthStatus, ModelCatalog, SeasonProfile, User } from './types/api'
+
+const DEFAULT_SEASON_PROFILE: SeasonProfile = {
+  version: '4.0',
+  season_name: '音乐季',
+  app_title: '海克斯大乱斗 4.0 AI 攻略助手',
+  chat_title: '海克斯大乱斗 4.0 实战对话助手',
+  mechanic_label: '4.0 乐队机制',
+  mechanic_desc: '八大音乐乐队全局机制',
+  mechanic_options: [
+    { name: 'K/DA', desc: '抢卡与高频刷新乐队' },
+    { name: '真实伤害', desc: '锻造器与属性成长乐队' },
+    { name: '五杀摇滚', desc: '单技能极效强化乐队' },
+    { name: '命令行', desc: '海克斯升阶与质变乐队' },
+    { name: '太空律动', desc: '开局经济与滚雪球乐队' },
+    { name: '心之钢', desc: '心之钢贴纸叠层乐队' },
+    { name: '咖啡甜心', desc: '血包续航与移速乐队' },
+    { name: '小蜜蜂', desc: '蜂蜜召唤与弹射乐队' },
+  ],
+  mechanic_aliases: {},
+  removed_augments: ['暴击飞弹', '位面转移', '空投熊', '大招工具人'],
+  extra_rules: '',
+  quick_prompts: [
+    '当前最新版本 S 级胜率最高的前 5 名英雄是谁？',
+    '卡莎拿到秘术冲拳后，海克斯联动和核心装备怎么出？',
+    '厄加特拿到黄金海克斯「装甲冲击」怎么转纯护甲核弹流？',
+    '当前版本有哪些已经移除的旧海克斯要注意避坑？',
+  ],
+  is_active: true,
+}
 
 const DEFAULT_MODEL_CATALOG: ModelCatalog = {
   default_chat_model: 'chase-spark',
@@ -62,6 +91,7 @@ export default function App() {
   const [activeConvId, setActiveConvId] = useState('')
   const [rawCatalog, setRawCatalog] = useState<AssetCatalog>(EMPTY_CATALOG)
   const [modelCatalog, setModelCatalog] = useState<ModelCatalog>(DEFAULT_MODEL_CATALOG)
+  const [season, setSeason] = useState<SeasonProfile>(DEFAULT_SEASON_PROFILE)
   const [health, setHealth] = useState<HealthStatus | null>(null)
   const [user, setUser] = useState<User | null>(null)
   const [authModalOpen, setAuthModalOpen] = useState(false)
@@ -85,6 +115,14 @@ export default function App() {
       .then((mc) => {
         if (mc && mc.models && mc.models.length > 0) {
           setModelCatalog(mc)
+        }
+      })
+      .catch(() => {})
+    api
+      .getActiveSeason()
+      .then((sp) => {
+        if (sp && sp.version) {
+          setSeason(sp)
         }
       })
       .catch(() => {})
@@ -118,6 +156,12 @@ export default function App() {
     void bootstrap()
   }, [bootstrap])
 
+  useEffect(() => {
+    if (season.app_title) {
+      document.title = season.app_title
+    }
+  }, [season.app_title])
+
   const handleLogout = () => {
     setToken('')
     setUser(null)
@@ -139,8 +183,7 @@ export default function App() {
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 sm:gap-2">
                 <h1 className="truncate text-sm font-bold tracking-wide text-[#f0e6d2] sm:text-base">
-                  海克斯大乱斗 4.0
-                  <span className="hidden xs:inline sm:inline"> AI 攻略助手</span>
+                  {season.app_title || `海克斯大乱斗 ${season.version} AI 攻略助手`}
                 </h1>
                 {rawCatalog.patch && (
                   <span className="shrink-0 rounded border border-[#c8aa6e]/45 bg-[#c8aa6e]/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#e6c989]">
@@ -256,12 +299,13 @@ export default function App() {
           <ChatView
             catalog={catalog}
             modelCatalog={modelCatalog}
+            season={season}
             activeConvId={activeConvId}
             onSelectConv={setActiveConvId}
           />
         </div>
         <div className={tab === 'guide' ? 'h-full' : 'hidden'}>
-          <ChampionGuideView catalog={catalog} />
+          <ChampionGuideView catalog={catalog} season={season} />
         </div>
         <div className={tab === 'augment' ? 'h-full' : 'hidden'}>
           <AugmentPickView catalog={catalog} />
@@ -307,6 +351,11 @@ export default function App() {
         onClose={() => setKnowledgeOpen(false)}
         user={user}
         authEnabled={Boolean(health?.auth_enabled)}
+        season={season}
+        onSeasonUpdated={(next) => {
+          setSeason(next)
+          void loadCatalog()
+        }}
         onPatchSynced={() => void loadCatalog()}
       />
 

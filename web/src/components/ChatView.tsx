@@ -26,6 +26,7 @@ import type {
   Conversation,
   Message,
   ModelCatalog,
+  SeasonProfile,
 } from '../types/api'
 import { AugmentPickCard } from './AugmentPickCard'
 import { AuthImage } from './AuthImage'
@@ -40,11 +41,11 @@ interface PendingImage {
   sizeLabel?: string
 }
 
-const QUICK_PROMPTS = [
+const FALLBACK_QUICK_PROMPTS = [
   '当前最新版本 S 级胜率最高的前 5 名英雄是谁？',
   '卡莎拿到秘术冲拳后，海克斯联动和核心装备怎么出？',
   '厄加特拿到黄金海克斯「装甲冲击」怎么转纯护甲核弹流？',
-  '海克斯大乱斗 4.0 有哪些已经移除的旧海克斯要注意避坑？',
+  '当前版本有哪些已经移除的旧海克斯要注意避坑？',
 ]
 
 function isChampionGuide(data: unknown): data is ChampionGuideOutput {
@@ -70,11 +71,13 @@ function formatModelLabel(raw: string | undefined, catalog: ModelCatalog): strin
 export function ChatView({
   catalog,
   modelCatalog,
+  season,
   activeConvId,
   onSelectConv,
 }: {
   catalog: CatalogIndex
   modelCatalog: ModelCatalog
+  season: SeasonProfile
   activeConvId: string
   onSelectConv: (id: string) => void
 }) {
@@ -556,7 +559,7 @@ export function ChatView({
                 <Sparkles className="h-6 w-6 text-[#0ac8b9] sm:h-7 sm:w-7" />
               </div>
               <h2 className="text-lg font-bold tracking-wide text-[#f0e6d2] sm:text-xl">
-                海克斯大乱斗 4.0 实战对话助手
+                {season.chat_title || `海克斯大乱斗 ${season.version} 实战对话助手`}
               </h2>
               <p className="mt-1.5 text-xs text-slate-400 sm:mt-2 sm:text-sm">
                 联动实时版本榜单与图文徽章渲染 · 支持相册选图或{' '}
@@ -566,7 +569,10 @@ export function ChatView({
                 <span className="sm:hidden">直接上传</span> 截图解析
               </p>
               <div className="mt-4 grid w-full gap-2 sm:mt-6 sm:grid-cols-2 sm:gap-2.5">
-                {QUICK_PROMPTS.map((q) => (
+                {(season.quick_prompts && season.quick_prompts.length > 0
+                  ? season.quick_prompts
+                  : FALLBACK_QUICK_PROMPTS
+                ).map((q) => (
                   <button
                     key={q}
                     type="button"
@@ -807,7 +813,7 @@ export function ChatView({
                 }
               }}
               rows={1}
-              placeholder="输入海克斯大乱斗 4.0 问题，或上传游戏截图..."
+              placeholder={`输入海克斯大乱斗 ${season.version || ''} 问题，或上传游戏截图...`}
               className="max-h-32 min-h-[40px] flex-1 resize-none bg-transparent py-2 text-sm text-[#f0e6d2] placeholder-slate-500 outline-none"
             />
 

@@ -28,6 +28,27 @@ export interface ModelCatalog {
   models: ModelOption[]
 }
 
+export interface SeasonMechanicOption {
+  name: string
+  desc: string
+}
+
+export interface SeasonProfile {
+  version: string
+  season_name: string
+  app_title: string
+  chat_title: string
+  mechanic_label: string
+  mechanic_desc: string
+  mechanic_options: SeasonMechanicOption[]
+  mechanic_aliases: Record<string, string>
+  removed_augments: string[]
+  extra_rules: string
+  quick_prompts: string[]
+  is_active: boolean
+  updated_at?: string
+}
+
 export interface User {
   id: string
   username: string

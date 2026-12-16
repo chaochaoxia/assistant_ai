@@ -12,6 +12,7 @@ import type {
   ModelCatalog,
   PatchSyncResult,
   RetrievedChunk,
+  SeasonProfile,
   User,
 } from '../types/api'
 
@@ -194,6 +195,21 @@ export const api = {
   getHealth: () => apiFetch<HealthStatus>('/healthz'),
   getCatalog: () => apiFetch<AssetCatalog>('/api/v1/assets/catalog'),
   getModels: () => apiFetch<ModelCatalog>('/api/v1/models'),
+  getActiveSeason: () => apiFetch<SeasonProfile>('/api/v1/season/active'),
+  listSeasons: () => apiFetch<{ items: SeasonProfile[] }>('/api/v1/admin/seasons'),
+  saveSeason: (
+    version: string,
+    payload: Omit<SeasonProfile, 'version' | 'is_active' | 'updated_at'> & { activate?: boolean },
+  ) =>
+    apiFetch<SeasonProfile>(`/api/v1/admin/seasons/${encodeURIComponent(version)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  activateSeason: (version: string) =>
+    apiFetch<SeasonProfile>(`/api/v1/admin/seasons/${encodeURIComponent(version)}/activate`, {
+      method: 'POST',
+      body: '{}',
+    }),
 
   // Auth
   login: (username: string, password: string) =>

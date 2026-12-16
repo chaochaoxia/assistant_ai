@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { AlertCircle, BookOpen, Loader2, Sparkles, Square } from 'lucide-react'
 import { api } from '../lib/api'
 import type { CatalogIndex } from '../lib/catalog'
-import type { ChampionGuideOutput } from '../types/api'
+import type { ChampionGuideOutput, SeasonProfile } from '../types/api'
 import { ChampionGuideCard } from './ChampionGuideCard'
 import { ChampionPicker } from './ChampionPicker'
 
@@ -29,7 +29,13 @@ function loadCachedGuide(): {
   return { champion: '', band: '', result: null }
 }
 
-export function ChampionGuideView({ catalog }: { catalog: CatalogIndex }) {
+export function ChampionGuideView({
+  catalog,
+  season,
+}: {
+  catalog: CatalogIndex
+  season: SeasonProfile
+}) {
   const cached = useRef(loadCachedGuide())
   const [champion, setChampion] = useState(cached.current.champion)
   const [band, setBand] = useState(cached.current.band)
@@ -111,30 +117,34 @@ export function ChampionGuideView({ catalog }: { catalog: CatalogIndex }) {
           <ChampionPicker catalog={catalog} value={champion} onChange={setChampion} />
         </div>
 
-        {/* 4.0 乐队快选 */}
-        <div className="mt-3.5">
-          <div className="mb-1.5 text-xs font-medium text-[#c8aa6e]">4.0 乐队机制（可选）</div>
-          <div className="flex flex-wrap gap-1.5">
-            {catalog.raw.bands.map((b) => {
-              const active = band === b.name
-              return (
-                <button
-                  key={b.name}
-                  type="button"
-                  title={b.desc}
-                  onClick={() => setBand(active ? '' : b.name)}
-                  className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
-                    active
-                      ? 'border-[#0ac8b9] bg-[#0ac8b9]/20 text-[#5eead4]'
-                      : 'border-white/10 bg-[#0d192c] text-slate-300 hover:border-[#c8aa6e]/40'
-                  }`}
-                >
-                  {b.name}
-                </button>
-              )
-            })}
+        {/* 当前赛季专属机制快选（如 4.0 乐队机制；若未来大版本无此类机制则自动隐藏） */}
+        {(season.mechanic_options && season.mechanic_options.length > 0) && (
+          <div className="mt-3.5">
+            <div className="mb-1.5 text-xs font-medium text-[#c8aa6e]">
+              {season.mechanic_label || `${season.version} 赛季机制`}（可选）
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {season.mechanic_options.map((b) => {
+                const active = band === b.name
+                return (
+                  <button
+                    key={b.name}
+                    type="button"
+                    title={b.desc}
+                    onClick={() => setBand(active ? '' : b.name)}
+                    className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                      active
+                        ? 'border-[#0ac8b9] bg-[#0ac8b9]/20 text-[#5eead4]'
+                        : 'border-white/10 bg-[#0d192c] text-slate-300 hover:border-[#c8aa6e]/40'
+                    }`}
+                  >
+                    {b.name}
+                  </button>
+                )
+              })}
+            </div>
           </div>
-        </div>
+        )}
 
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white/5 pt-4">
           <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
