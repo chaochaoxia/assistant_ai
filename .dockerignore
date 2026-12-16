@@ -8,6 +8,5 @@ uploads/
 web/node_modules/
 web/dist/
 docs/
-demo/
 *.md
 !knowledge/*.md
