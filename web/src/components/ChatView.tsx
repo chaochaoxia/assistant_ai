@@ -813,8 +813,8 @@ export function ChatView({
                 }
               }}
               rows={1}
-              placeholder={`输入海克斯大乱斗 ${season.version || ''} 问题，或上传游戏截图...`}
-              className="max-h-32 min-h-[40px] flex-1 resize-none bg-transparent py-2 text-sm text-[#f0e6d2] placeholder-slate-500 outline-none"
+              placeholder="输入问题，或上传游戏截图..."
+              className="max-h-32 min-h-[40px] flex-1 resize-none bg-transparent py-2 text-sm leading-6 text-[#f0e6d2] placeholder:truncate placeholder:text-xs placeholder:text-slate-500 sm:placeholder:text-sm outline-none"
             />
 
             {streaming ? (

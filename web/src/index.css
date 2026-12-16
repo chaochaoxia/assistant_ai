@@ -46,12 +46,17 @@
     touch-action: manipulation;
   }
 
-  /* 防止 iOS Safari 聚焦小于 16px 的输入框时自动放大页面 */
+  /* 防止 iOS Safari 聚焦小于 16px 的输入框时自动放大页面，同时保持 placeholder 精巧单行展示 */
   @media (max-width: 639px) {
     input,
     textarea,
     select {
       font-size: 16px !important;
+    }
+    input::placeholder,
+    textarea::placeholder {
+      font-size: 13px;
+      line-height: 24px;
     }
   }
 }
