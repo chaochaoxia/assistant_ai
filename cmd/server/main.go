@@ -37,7 +37,40 @@ import (
 	"gorm.io/gorm"
 )
 
-const devGuestUserID = "00000000-0000-0000-0000-000000000001"
+const (
+	devGuestUserID     = "00000000-0000-0000-0000-000000000001"
+	guestAccountUserID = "00000000-0000-0000-0000-000000000002"
+)
+
+func ensurePublicGuestUser(ctx context.Context, userRepo repo.UserRepository) (string, error) {
+	if userRepo == nil {
+		return guestAccountUserID, nil
+	}
+	if existing, err := userRepo.FindByID(ctx, guestAccountUserID); err == nil {
+		return existing.ID, nil
+	} else if !errors.Is(err, repo.ErrNotFound) {
+		return "", err
+	}
+	if existing, err := userRepo.FindByUsername(ctx, "__guest__"); err == nil {
+		return existing.ID, nil
+	} else if !errors.Is(err, repo.ErrNotFound) {
+		return "", err
+	}
+
+	guest := &model.User{
+		ID:           guestAccountUserID,
+		Username:     "__guest__",
+		PasswordHash: "!guest_login_disabled!",
+		Salt:         "",
+		Nickname:     "体验游客",
+		Role:         model.UserRoleGuest,
+		Status:       model.UserStatusDisabled,
+	}
+	if err := userRepo.Create(ctx, guest); err != nil {
+		return "", err
+	}
+	return guest.ID, nil
+}
 
 func ensureDevGuestUser(ctx context.Context, userRepo repo.UserRepository) (string, error) {
 	if userRepo == nil {
@@ -525,7 +558,10 @@ func main() {
 		guideSvc = service.NewGuideService(guideModel, promptReg, log, guideOpts...)
 	}
 
-	var defaultUserID string
+	var (
+		defaultUserID string
+		guestUserID   string
+	)
 	if !cfg.Auth.Enabled {
 		uid, err := ensureDevGuestUser(context.Background(), userRepo)
 		if err != nil {
@@ -535,6 +571,13 @@ func main() {
 		log.Warn("user authentication is DISABLED via config (auth.enabled=false); requests without token default to dev guest user",
 			zap.String("default_user_id", defaultUserID),
 		)
+	}
+	gid, err := ensurePublicGuestUser(context.Background(), userRepo)
+	if err != nil {
+		log.Warn("ensure public guest user failed; guest chat persistence may fail", zap.Error(err))
+		guestUserID = guestAccountUserID
+	} else {
+		guestUserID = gid
 	}
 
 	// 8. 初始化限流器、Gin 路由与 HTTP 服务
@@ -569,6 +612,7 @@ func main() {
 		JWTManager:       jwtMgr,
 		AuthDisabled:     !cfg.Auth.Enabled,
 		DefaultUserID:    defaultUserID,
+		GuestUserID:      guestUserID,
 		PromptRegistry:   promptReg,
 		ModelCatalog:     cfg.AI.BuildModelCatalog(),
 		AuthHandler:      handler.NewAuthHandler(authSvc, log),

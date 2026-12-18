@@ -13,6 +13,8 @@ import (
 
 	"assistant_ai/internal/ai/prompt"
 	"assistant_ai/internal/config"
+	"assistant_ai/internal/model"
+	"assistant_ai/internal/pkg/auth"
 	"assistant_ai/internal/pkg/ratelimit"
 	"assistant_ai/internal/pkg/response"
 	"github.com/gin-gonic/gin"
@@ -146,6 +148,114 @@ func (s *stubCounterStore) IncrWithTTL(_ context.Context, key string, _ time.Dur
 	}
 	s.counts[key]++
 	return s.counts[key], nil
+}
+
+func (s *stubCounterStore) GetInt(_ context.Context, key string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.counts[key], nil
+}
+
+func TestGuestFeatureQuotaAndLoginBypass(t *testing.T) {
+	jwtMgr, err := auth.NewJWTManager("test-secret", time.Hour)
+	if err != nil {
+		t.Fatalf("NewJWTManager failed: %v", err)
+	}
+	userToken, _, err := jwtMgr.GenerateToken("user-123", "summoner", model.UserRoleUser)
+	if err != nil {
+		t.Fatalf("GenerateToken failed: %v", err)
+	}
+
+	limiter := ratelimit.NewLimiter(&stubCounterStore{}, zap.NewNop())
+	r := New(Dependencies{
+		Logger:       zap.NewNop(),
+		JWTManager:   jwtMgr,
+		AuthDisabled: false,
+		GuestUserID:  "00000000-0000-0000-0000-000000000002",
+		RateLimiter:  limiter,
+		RateLimitConfig: config.RateLimitConfig{
+			Enabled:             true,
+			RequestsPerMinute:   100,
+			AIRequestsPerMinute: 100,
+			DailyAIQuota:        200,
+			GuestFeatureLimit:   3,
+			GuestQuotaTTLDays:   30,
+		},
+		Debug: false,
+	})
+
+	// 1. 游客查询初始额度：三大功能均为 3/3
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/guest/quota", nil)
+	req.Header.Set("CF-Connecting-IP", "203.0.113.10")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"is_guest":true`) || !strings.Contains(w.Body.String(), `"remaining":3`) {
+		t.Fatalf("unexpected guest quota response: %d %s", w.Code, w.Body.String())
+	}
+
+	// 2. 游客对三大功能各自独立拥有 3 次机会，第 4 次返回 429 + 业务码 42901
+	endpoints := []string{
+		"/api/v1/guides/champion",
+		"/api/v1/guides/augment-pick",
+		"/api/v1/conversations/conv-1/messages",
+	}
+	for _, ep := range endpoints {
+		for i := 1; i <= 4; i++ {
+			rec := httptest.NewRecorder()
+			rq := httptest.NewRequest(http.MethodPost, ep, strings.NewReader(`{}`))
+			rq.Header.Set("Content-Type", "application/json")
+			rq.Header.Set("CF-Connecting-IP", "203.0.113.10")
+			r.ServeHTTP(rec, rq)
+
+			if i <= 3 {
+				if rec.Code == http.StatusTooManyRequests || rec.Code == http.StatusUnauthorized {
+					t.Fatalf("guest call %d to %s should pass auth & quota, got %d: %s", i, ep, rec.Code, rec.Body.String())
+				}
+			} else {
+				if rec.Code != http.StatusTooManyRequests {
+					t.Fatalf("guest 4th call to %s should return 429, got %d: %s", ep, rec.Code, rec.Body.String())
+				}
+				var b response.Body
+				if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil {
+					t.Fatalf("unmarshal 429 body failed: %v", err)
+				}
+				if b.Code != response.CodeGuestQuotaExceeded {
+					t.Fatalf("guest 4th call to %s code = %d, want %d", ep, b.Code, response.CodeGuestQuotaExceeded)
+				}
+			}
+		}
+	}
+
+	// 3. 另一 IP 的游客不受影响，依然拥有完整 3 次额度
+	wOther := httptest.NewRecorder()
+	reqOther := httptest.NewRequest(http.MethodPost, "/api/v1/guides/champion", strings.NewReader(`{}`))
+	reqOther.Header.Set("Content-Type", "application/json")
+	reqOther.Header.Set("CF-Connecting-IP", "203.0.113.99")
+	r.ServeHTTP(wOther, reqOther)
+	if wOther.Code == http.StatusTooManyRequests {
+		t.Fatalf("different guest IP should not be blocked: %s", wOther.Body.String())
+	}
+
+	// 4. 同一 IP 登录后解除 3 次游客限制
+	for i := 1; i <= 5; i++ {
+		rec := httptest.NewRecorder()
+		rq := httptest.NewRequest(http.MethodPost, "/api/v1/guides/champion", strings.NewReader(`{}`))
+		rq.Header.Set("Content-Type", "application/json")
+		rq.Header.Set("CF-Connecting-IP", "203.0.113.10")
+		rq.Header.Set("Authorization", "Bearer "+userToken)
+		r.ServeHTTP(rec, rq)
+		if rec.Code == http.StatusTooManyRequests {
+			t.Fatalf("logged-in user call %d should bypass guest 3-use limit: %s", i, rec.Body.String())
+		}
+	}
+
+	// 5. 严格受保护接口对游客依然返回 401
+	wAuth := httptest.NewRecorder()
+	reqAuth := httptest.NewRequest(http.MethodGet, "/api/v1/knowledge/documents", nil)
+	r.ServeHTTP(wAuth, reqAuth)
+	if wAuth.Code != http.StatusUnauthorized {
+		t.Fatalf("guest access to /knowledge/documents should return 401, got %d", wAuth.Code)
+	}
 }
 
 func TestRateLimitMiddlewareBlocksExcessRequests(t *testing.T) {

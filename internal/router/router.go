@@ -2,13 +2,16 @@ package router
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"assistant_ai/internal/ai/prompt"
 	"assistant_ai/internal/config"
 	"assistant_ai/internal/handler"
+	"assistant_ai/internal/model"
 	"assistant_ai/internal/pkg/auth"
 	"assistant_ai/internal/pkg/database"
+	"assistant_ai/internal/pkg/logger"
 	"assistant_ai/internal/pkg/ratelimit"
 	"assistant_ai/internal/pkg/response"
 	"github.com/gin-gonic/gin"
@@ -27,6 +30,7 @@ type Dependencies struct {
 	JWTManager       *auth.JWTManager
 	AuthDisabled     bool   // 默认 false（开启鉴权）；对应配置 auth.enabled=false
 	DefaultUserID    string // AuthDisabled=true 且未传 Token/X-User-ID 时的默认调试用户 ID
+	GuestUserID      string // AuthDisabled=false 时未登录游客对应的共享占位用户 ID（满足数据库外键约束）
 	PromptRegistry   *prompt.Registry
 	ModelCatalog     config.ModelCatalog
 	AuthHandler      *handler.AuthHandler
@@ -154,30 +158,130 @@ func New(deps Dependencies) *gin.Engine {
 			authGroup.POST("/login", authHandler.Login)
 		}
 
-		// 受 JWT 保护的多用户隔离接口（可通过 auth.enabled 开关控制），附加基于 Redis 的限流与配额保护
-		protected := v1.Group("")
-		protected.Use(JWTAuthMiddleware(deps.JWTManager, !deps.AuthDisabled, deps.DefaultUserID))
-
 		var activeLimiter *ratelimit.Limiter
 		if deps.RateLimitConfig.Enabled && deps.RateLimiter != nil {
 			activeLimiter = deps.RateLimiter
-			protected.Use(RateLimitMiddleware(activeLimiter, "global", deps.RateLimitConfig.RequestsPerMinute))
 		}
+		guestLimiter := deps.RateLimiter
+		if guestLimiter == nil {
+			guestLimiter = ratelimit.NewLimiter(nil, deps.Logger)
+		}
+		guestFeatureLimit := deps.RateLimitConfig.GuestFeatureLimit
+		if guestFeatureLimit <= 0 {
+			guestFeatureLimit = 3
+		}
+		guestTTL := time.Duration(deps.RateLimitConfig.GuestQuotaTTLDays) * 24 * time.Hour
+		if guestTTL <= 0 {
+			guestTTL = 30 * 24 * time.Hour
+		}
+		guestUID := strings.TrimSpace(deps.GuestUserID)
+		if guestUID == "" {
+			guestUID = strings.TrimSpace(deps.DefaultUserID)
+		}
+
+		globalLimitMW := RateLimitMiddleware(activeLimiter, "global", deps.RateLimitConfig.RequestsPerMinute)
 		aiLimitMW := RateLimitMiddleware(activeLimiter, "ai", deps.RateLimitConfig.AIRequestsPerMinute)
 		aiDailyMW := DailyQuotaMiddleware(activeLimiter, "ai", deps.RateLimitConfig.DailyAIQuota)
 		uploadDailyMW := DailyQuotaMiddleware(activeLimiter, "upload", deps.RateLimitConfig.DailyUploadQuota)
+		guestChatMW := GuestFeatureQuotaMiddleware(guestLimiter, "chat", guestFeatureLimit, guestTTL)
+		guestGuideMW := GuestFeatureQuotaMiddleware(guestLimiter, "champion_guide", guestFeatureLimit, guestTTL)
+		guestAugmentMW := GuestFeatureQuotaMiddleware(guestLimiter, "augment_pick", guestFeatureLimit, guestTTL)
 
+		// 支持游客体验与已登录用户的核心业务接口（未登录游客各功能限用 3 次，登录自动解除限制）
+		optionalAuth := v1.Group("")
+		optionalAuth.Use(OptionalJWTAuthMiddleware(deps.JWTManager, !deps.AuthDisabled, deps.DefaultUserID, guestUID))
+		if activeLimiter != nil {
+			optionalAuth.Use(globalLimitMW)
+		}
 		{
-			protected.GET("/auth/me", authHandler.Me)
+			// 查询当前访问者是否处于游客态及三大核心功能剩余免费次数
+			optionalAuth.GET("/guest/quota", func(c *gin.Context) {
+				isGuest := strings.EqualFold(logger.UserRoleFromContext(c.Request.Context()), model.UserRoleGuest)
+				if !isGuest {
+					response.OK(c, gin.H{
+						"is_guest": false,
+						"limit":    guestFeatureLimit,
+						"chat": gin.H{
+							"used":      0,
+							"limit":     0,
+							"remaining": -1,
+						},
+						"champion_guide": gin.H{
+							"used":      0,
+							"limit":     0,
+							"remaining": -1,
+						},
+						"augment_pick": gin.H{
+							"used":      0,
+							"limit":     0,
+							"remaining": -1,
+						},
+					})
+					return
+				}
+				subject := guestQuotaSubject(c)
+				chatDec := guestLimiter.PeekGuestFeature(c.Request.Context(), "chat", subject, guestFeatureLimit)
+				guideDec := guestLimiter.PeekGuestFeature(c.Request.Context(), "champion_guide", subject, guestFeatureLimit)
+				augDec := guestLimiter.PeekGuestFeature(c.Request.Context(), "augment_pick", subject, guestFeatureLimit)
+				response.OK(c, gin.H{
+					"is_guest": true,
+					"limit":    guestFeatureLimit,
+					"chat": gin.H{
+						"used":      chatDec.Used,
+						"limit":     chatDec.Limit,
+						"remaining": chatDec.Remaining,
+					},
+					"champion_guide": gin.H{
+						"used":      guideDec.Used,
+						"limit":     guideDec.Limit,
+						"remaining": guideDec.Remaining,
+					},
+					"augment_pick": gin.H{
+						"used":      augDec.Used,
+						"limit":     augDec.Limit,
+						"remaining": augDec.Remaining,
+					},
+				})
+			})
 
-			// 文件上传与多用户隔离预览（支持局内截图上传）
-			files := protected.Group("/files")
+			// 文件上传与预览（支持游客与登录用户上传局内截图）
+			files := optionalAuth.Group("/files")
 			{
 				files.POST("/upload", uploadDailyMW, fileHandler.Upload)
 				files.GET("/:id", fileHandler.Get)
 			}
 
-			// RAG 知识库文档管理、混合检索与版本同步（公共知识导入与版本同步仅管理员可操作）
+			// 攻略生成与海克斯多选一（游客各自独立限 3 次，登录不限）
+			guides := optionalAuth.Group("/guides")
+			{
+				guides.POST("/champion", guestGuideMW, aiLimitMW, aiDailyMW, guideHandler.GenerateChampionGuide)
+				guides.POST("/augment-pick", guestAugmentMW, aiLimitMW, aiDailyMW, guideHandler.PickAugment)
+			}
+
+			// 实战对话与消息收发（游客发送消息限 3 次，登录不限；游客历史会话列表返回空以保护隐私）
+			conversations := optionalAuth.Group("/conversations")
+			{
+				conversations.POST("", chatHandler.CreateConversation)
+				conversations.GET("", chatHandler.ListConversations)
+				conversations.GET("/:id/messages", chatHandler.ListMessages)
+				conversations.POST("/:id/messages", guestChatMW, aiLimitMW, aiDailyMW, chatHandler.SendMessage)
+			}
+		}
+
+		// 严格受 JWT 保护的个人账号、会话管理与知识库/后台管理接口
+		protected := v1.Group("")
+		protected.Use(JWTAuthMiddleware(deps.JWTManager, !deps.AuthDisabled, deps.DefaultUserID))
+		if activeLimiter != nil {
+			protected.Use(globalLimitMW)
+		}
+		{
+			protected.GET("/auth/me", authHandler.Me)
+
+			// 历史会话重命名与删除（需登录）
+			protected.PATCH("/conversations/:id", chatHandler.RenameConversation)
+			protected.DELETE("/conversations/:id", chatHandler.DeleteConversation)
+
+			// RAG 知识库文档管理、混合检索与版本同步（需登录，公共知识与版本同步仅管理员可操作）
 			knowledge := protected.Group("/knowledge")
 			{
 				knowledge.POST("/documents", knowledgeHandler.IngestDocument)
@@ -194,24 +298,6 @@ func New(deps Dependencies) *gin.Engine {
 				adminSeasons.GET("", seasonHandler.List)
 				adminSeasons.PUT("/:version", seasonHandler.Upsert)
 				adminSeasons.POST("/:version/activate", seasonHandler.Activate)
-			}
-
-			// 攻略生成与海克斯决策（支持可选 conversation_id 落库、截图识别及动态 MCP 联动）
-			guides := protected.Group("/guides")
-			{
-				guides.POST("/champion", aiLimitMW, aiDailyMW, guideHandler.GenerateChampionGuide)
-				guides.POST("/augment-pick", aiLimitMW, aiDailyMW, guideHandler.PickAugment)
-			}
-
-			// 多轮对话与会话管理（按 user_id 强隔离）
-			conversations := protected.Group("/conversations")
-			{
-				conversations.POST("", chatHandler.CreateConversation)
-				conversations.GET("", chatHandler.ListConversations)
-				conversations.PATCH("/:id", chatHandler.RenameConversation)
-				conversations.DELETE("/:id", chatHandler.DeleteConversation)
-				conversations.GET("/:id/messages", chatHandler.ListMessages)
-				conversations.POST("/:id/messages", aiLimitMW, aiDailyMW, chatHandler.SendMessage)
 			}
 		}
 	}

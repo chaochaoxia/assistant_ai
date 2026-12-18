@@ -17,13 +17,14 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { api, ApiError } from '../lib/api'
+import { api, ApiError, CODE_GUEST_QUOTA_EXCEEDED } from '../lib/api'
 import type { CatalogIndex } from '../lib/catalog'
 import { formatFileSize, prepareImageForUpload } from '../lib/imageUpload'
 import type {
   AugmentPickOutput,
   ChampionGuideOutput,
   Conversation,
+  GuestQuotaStatus,
   Message,
   ModelCatalog,
   SeasonProfile,
@@ -74,12 +75,22 @@ export function ChatView({
   season,
   activeConvId,
   onSelectConv,
+  isGuest,
+  authUserId,
+  guestQuota,
+  onRefreshGuestQuota,
+  onRequireLogin,
 }: {
   catalog: CatalogIndex
   modelCatalog: ModelCatalog
   season: SeasonProfile
   activeConvId: string
   onSelectConv: (id: string) => void
+  isGuest: boolean
+  authUserId: string
+  guestQuota: GuestQuotaStatus | null
+  onRefreshGuestQuota: () => Promise<void>
+  onRequireLogin: (reason?: string) => void
 }) {
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [messages, setMessages] = useState<Message[]>([])
@@ -109,20 +120,28 @@ export function ChatView({
   const modelDropdownRef = useRef<HTMLDivElement | null>(null)
 
   const refreshConversations = async () => {
+    if (isGuest) {
+      return
+    }
     setLoadingList(true)
     try {
       const res = await api.listConversations(40, 0)
       setConversations(res.items || [])
     } catch {
-      // 忽略首次未登录错误，由上层登录弹窗处理
+      // 忽略异常
     } finally {
       setLoadingList(false)
     }
   }
 
   useEffect(() => {
+    if (isGuest) {
+      setConversations([])
+      return
+    }
     void refreshConversations()
-  }, [])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isGuest, authUserId])
 
   useEffect(() => {
     if (!activeConvId) {
@@ -289,6 +308,13 @@ export function ChatView({
     const content = (overrideText ?? input).trim()
     if ((!content && pendingImages.length === 0) || streaming) return
 
+    if (guestQuota?.is_guest && guestQuota.chat.remaining <= 0) {
+      onRequireLogin(
+        `游客「实战对话」免费体验次数已达上限（限 ${guestQuota.chat.limit} 次），请登录或注册账号解除使用限制`,
+      )
+      return
+    }
+
     setErrorMsg('')
     let targetConvId = activeConvId
     try {
@@ -299,17 +325,22 @@ export function ChatView({
         onSelectConv(conv.id)
       }
     } catch (err) {
+      if (err instanceof ApiError && err.code === 40100) {
+        onRequireLogin('登录状态已失效，请重新登录')
+        return
+      }
       setErrorMsg(err instanceof Error ? err.message : '创建会话失败')
       return
     }
 
-    const imageIds = pendingImages.map((p) => p.id)
+    const savedPendingImages = pendingImages
+    const imageIds = savedPendingImages.map((p) => p.id)
     const userTempMsg: Message = {
       id: `temp-u-${Date.now()}`,
       conversation_id: targetConvId,
       role: 'user',
       content: content || '请帮我解析这张游戏截图',
-      attachments: pendingImages.map((p) => ({
+      attachments: savedPendingImages.map((p) => ({
         id: p.id,
         file_name: p.fileName,
         mime_type: 'image/png',
@@ -365,6 +396,19 @@ export function ChatView({
       void refreshConversations()
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {
+        if (err instanceof ApiError && err.code === CODE_GUEST_QUOTA_EXCEEDED) {
+          setMessages((prev) => prev.filter((m) => m.id !== userTempMsg.id))
+          if (!overrideText) setInput(content)
+          setPendingImages(savedPendingImages)
+          void onRefreshGuestQuota()
+          onRequireLogin(err.message)
+          return
+        }
+        if (err instanceof ApiError && err.code === 40100) {
+          setMessages((prev) => prev.filter((m) => m.id !== userTempMsg.id))
+          onRequireLogin('登录状态已失效，请重新登录')
+          return
+        }
         // 如果被前置拦截器拦下，撤回刚插入的乐观用户消息
         if (err instanceof ApiError && (err.code === 40001 || err.code === 40002)) {
           setMessages((prev) => prev.filter((m) => m.id !== userTempMsg.id))
@@ -374,6 +418,9 @@ export function ChatView({
     } finally {
       setStreaming(false)
       abortRef.current = null
+      if (isGuest) {
+        void onRefreshGuestQuota()
+      }
     }
   }
 
@@ -395,8 +442,21 @@ export function ChatView({
             加载会话...
           </div>
         ) : conversations.length === 0 ? (
-          <div className="px-2 py-8 text-center text-xs text-slate-500">
-            还没有历史会话，直接提问即可自动创建
+          <div className="px-2 py-8 text-center text-xs leading-relaxed text-slate-500">
+            {isGuest ? (
+              <div className="space-y-2.5">
+                <p>当前为游客体验模式，对话记录仅保留在本页。</p>
+                <button
+                  type="button"
+                  onClick={() => onRequireLogin('登录后自动云端保存历史会话，并解除游客次数限制')}
+                  className="rounded-lg border border-[#c8aa6e]/40 bg-[#c8aa6e]/12 px-3 py-1.5 text-[11px] font-semibold text-[#f0d89d] hover:bg-[#c8aa6e]/20"
+                >
+                  登录保存历史记录
+                </button>
+              </div>
+            ) : (
+              '还没有历史会话，直接提问即可自动创建'
+            )}
           </div>
         ) : (
           conversations.map((conv) => {
@@ -449,28 +509,30 @@ export function ChatView({
                     <span className="min-w-0 flex-1 truncate text-xs font-medium">
                       {conv.title || '新对话'}
                     </span>
-                    <div className="flex shrink-0 items-center gap-1 lg:hidden lg:group-hover:flex">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          setEditingId(conv.id)
-                          setEditingTitle(conv.title)
-                        }}
-                        className="rounded p-1 text-slate-400 hover:bg-white/10 hover:text-[#f0e6d2]"
-                        title="重命名"
-                      >
-                        <Pencil className="h-3 w-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => void handleDeleteConv(conv.id, e)}
-                        className="rounded p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
-                        title="删除"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </button>
-                    </div>
+                    {!isGuest && (
+                      <div className="flex shrink-0 items-center gap-1 lg:hidden lg:group-hover:flex">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setEditingId(conv.id)
+                            setEditingTitle(conv.title)
+                          }}
+                          className="rounded p-1 text-slate-400 hover:bg-white/10 hover:text-[#f0e6d2]"
+                          title="重命名"
+                        >
+                          <Pencil className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => void handleDeleteConv(conv.id, e)}
+                          className="rounded p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
+                          title="删除"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    )}
                   </>
                 )}
               </div>
@@ -727,18 +789,38 @@ export function ChatView({
               )}
             </div>
 
-            {pendingImages.length > 0 && activeModelOption && !activeModelOption.supports_vision ? (
-              <span className="inline-flex items-center gap-1 rounded-lg border border-amber-400/35 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-200">
-                <Eye className="h-3 w-3" />
-                当前含截图，本轮自动切换 {formatModelLabel(modelCatalog.vision_model, modelCatalog)} 识图
-              </span>
-            ) : (
-              activeModelOption?.description && (
-                <span className="hidden text-[11px] text-slate-500 sm:inline">
-                  {activeModelOption.description}
+            <div className="flex flex-wrap items-center gap-2">
+              {guestQuota?.is_guest && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onRequireLogin('登录或注册召唤师账号，即可解除游客体验次数限制并保存历史对话')
+                  }
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                    guestQuota.chat.remaining <= 0
+                      ? 'border-amber-400/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                      : 'border-[#c8aa6e]/30 bg-[#c8aa6e]/10 text-[#e6c989] hover:border-[#c8aa6e]/55'
+                  }`}
+                >
+                  {guestQuota.chat.remaining <= 0
+                    ? '游客体验已达上限 · 登录解除限制'
+                    : `游客剩余 ${guestQuota.chat.remaining}/${guestQuota.chat.limit} 次`}
+                </button>
+              )}
+
+              {pendingImages.length > 0 && activeModelOption && !activeModelOption.supports_vision ? (
+                <span className="inline-flex items-center gap-1 rounded-lg border border-amber-400/35 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-200">
+                  <Eye className="h-3 w-3" />
+                  当前含截图，本轮自动切换 {formatModelLabel(modelCatalog.vision_model, modelCatalog)} 识图
                 </span>
-              )
-            )}
+              ) : (
+                activeModelOption?.description && (
+                  <span className="hidden text-[11px] text-slate-500 sm:inline">
+                    {activeModelOption.description}
+                  </span>
+                )
+              )}
+            </div>
           </div>
 
           {pendingImages.length > 0 && (

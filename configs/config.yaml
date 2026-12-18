@@ -24,6 +24,8 @@ rate_limit:
   ai_requests_per_minute: 20  # 单用户每分钟 AI 推理接口最大请求数（攻略/三选一/多轮消息）
   daily_ai_quota: 200         # 单用户每日 AI 推理最大次数（0 表示不限制）
   daily_upload_quota: 50      # 单用户每日图片上传最大次数（0 表示不限制）
+  guest_feature_limit: 3      # 未登录游客单功能免费体验上限（实战对话 / 英雄攻略 / 海克斯多选一各自独立计算）
+  guest_quota_ttl_days: 30    # 游客体验计数过期天数
 
 database:
   host: localhost

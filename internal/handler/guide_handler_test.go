@@ -152,16 +152,42 @@ func setupTestRouter(t *testing.T, cm model.BaseChatModel) (*gin.Engine, string)
 	return engine, token
 }
 
-func TestGenerateChampionGuideRequiresAuth(t *testing.T) {
+func TestGenerateChampionGuideGuestQuotaAndInvalidToken(t *testing.T) {
 	r, _ := setupTestRouter(t, &mockChatModel{generateResp: sampleGuideJSON})
 
-	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/guides/champion", bytes.NewBufferString(`{"champion":"卡莎"}`))
-	req.Header.Set("Content-Type", "application/json")
-	r.ServeHTTP(w, req)
+	// 1. 携带无效 Token 依然严格返回 401
+	wInvalid := httptest.NewRecorder()
+	reqInvalid := httptest.NewRequest(http.MethodPost, "/api/v1/guides/champion", bytes.NewBufferString(`{"champion":"卡莎"}`))
+	reqInvalid.Header.Set("Content-Type", "application/json")
+	reqInvalid.Header.Set("Authorization", "Bearer invalid-token")
+	r.ServeHTTP(wInvalid, reqInvalid)
+	if wInvalid.Code != http.StatusUnauthorized {
+		t.Fatalf("invalid token status = %d, want 401", wInvalid.Code)
+	}
 
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("status = %d, want 401", w.Code)
+	// 2. 游客免登录免费体验 3 次，第 4 次返回 429 + 业务码 42901
+	for i := 1; i <= 4; i++ {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/guides/champion", bytes.NewBufferString(`{"champion":"卡莎"}`))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+
+		if i <= 3 {
+			if w.Code != http.StatusOK {
+				t.Fatalf("guest call %d status = %d, want 200 (body: %s)", i, w.Code, w.Body.String())
+			}
+		} else {
+			if w.Code != http.StatusTooManyRequests {
+				t.Fatalf("guest 4th call status = %d, want 429 (body: %s)", w.Code, w.Body.String())
+			}
+			var body response.Body
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatalf("unmarshal 429 body failed: %v", err)
+			}
+			if body.Code != response.CodeGuestQuotaExceeded {
+				t.Fatalf("guest 4th call code = %d, want %d", body.Code, response.CodeGuestQuotaExceeded)
+			}
+		}
 	}
 }
 

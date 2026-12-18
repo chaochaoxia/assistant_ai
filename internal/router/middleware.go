@@ -106,7 +106,7 @@ func CORSMiddleware() gin.HandlerFunc {
 		h.Set("Access-Control-Allow-Origin", "*")
 		h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		h.Set("Access-Control-Allow-Headers", "Origin, Content-Type, Accept, Authorization, X-Request-ID")
-		h.Set("Access-Control-Expose-Headers", "X-Request-ID")
+		h.Set("Access-Control-Expose-Headers", "X-Request-ID, X-GuestQuota-Limit, X-GuestQuota-Remaining")
 
 		if c.Request.Method == http.MethodOptions {
 			c.AbortWithStatus(http.StatusNoContent)
@@ -180,6 +180,106 @@ func JWTAuthMiddleware(jwtMgr *auth.JWTManager, enabled bool, defaultUserID stri
 	}
 }
 
+// OptionalJWTAuthMiddleware 允许未登录游客访问核心体验接口（注入 guestUserID 与 role="guest"），
+// 同时对携带 Bearer Token 的请求严格校验 JWT 身份（有效则走正式用户配额，无效/过期则返回 401）。
+// 当 enabled=false 时与 JWTAuthMiddleware 保持一致（本地免鉴权调试模式）。
+func OptionalJWTAuthMiddleware(jwtMgr *auth.JWTManager, enabled bool, defaultUserID, guestUserID string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		raw := strings.TrimSpace(c.GetHeader(headerAuthorization))
+
+		if !enabled {
+			var uid, role string
+			if strings.HasPrefix(raw, bearerPrefix) && jwtMgr != nil {
+				tokenStr := strings.TrimSpace(strings.TrimPrefix(raw, bearerPrefix))
+				if claims, err := jwtMgr.ParseToken(tokenStr); err == nil {
+					uid = claims.UserID
+					role = claims.Role
+				}
+			}
+			if uid == "" {
+				uid = strings.TrimSpace(c.GetHeader(headerUserID))
+			}
+			if uid == "" {
+				uid = strings.TrimSpace(defaultUserID)
+			}
+			if role == "" {
+				role = strings.TrimSpace(c.GetHeader(headerUserRole))
+			}
+			if role == "" {
+				role = model.UserRoleAdmin
+			}
+			ctx := c.Request.Context()
+			if uid != "" {
+				ctx = logger.WithUserID(ctx, uid)
+			}
+			ctx = logger.WithUserRole(ctx, role)
+			c.Request = c.Request.WithContext(ctx)
+			c.Next()
+			return
+		}
+
+		// 若携带了 Authorization 头，则严格校验 JWT（防止过期 Token 被静默降级为游客）
+		if raw != "" {
+			if jwtMgr == nil {
+				response.Fail(c, http.StatusServiceUnavailable, response.CodeInternalError, "auth middleware is not configured")
+				c.Abort()
+				return
+			}
+			if !strings.HasPrefix(raw, bearerPrefix) {
+				response.Unauthorized(c, "missing or invalid authorization header")
+				c.Abort()
+				return
+			}
+			tokenStr := strings.TrimSpace(strings.TrimPrefix(raw, bearerPrefix))
+			claims, err := jwtMgr.ParseToken(tokenStr)
+			if err != nil {
+				response.Unauthorized(c, "invalid or expired token")
+				c.Abort()
+				return
+			}
+			ctx := logger.WithUserID(c.Request.Context(), claims.UserID)
+			ctx = logger.WithUserRole(ctx, claims.Role)
+			c.Request = c.Request.WithContext(ctx)
+			c.Next()
+			return
+		}
+
+		// 未携带 Authorization：作为游客放行，由后续 GuestFeatureQuotaMiddleware 执行单功能体验次数限制
+		ctx := c.Request.Context()
+		if gid := strings.TrimSpace(guestUserID); gid != "" {
+			ctx = logger.WithUserID(ctx, gid)
+		}
+		ctx = logger.WithUserRole(ctx, model.UserRoleGuest)
+		c.Request = c.Request.WithContext(ctx)
+		c.Next()
+	}
+}
+
+// GuestFeatureQuotaMiddleware 仅对未登录游客（role == "guest"）按真实客户端 IP 校验单功能免费体验次数（如实战/攻略/多选一各限 3 次）。
+// 达到上限时返回业务码 42901，前端自动弹出登录/注册框提示解除限制。
+func GuestFeatureQuotaMiddleware(limiter *ratelimit.Limiter, feature string, limit int, ttl time.Duration) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if limiter == nil || limit <= 0 {
+			c.Next()
+			return
+		}
+		if !strings.EqualFold(logger.UserRoleFromContext(c.Request.Context()), model.UserRoleGuest) {
+			c.Next()
+			return
+		}
+		subject := guestQuotaSubject(c)
+		dec := limiter.AllowGuestFeature(c.Request.Context(), feature, subject, limit, ttl)
+		c.Writer.Header().Set("X-GuestQuota-Limit", strconv.Itoa(dec.Limit))
+		c.Writer.Header().Set("X-GuestQuota-Remaining", strconv.Itoa(dec.Remaining))
+		if !dec.Allowed {
+			response.GuestQuotaExceeded(c, fmt.Sprintf("游客「%s」免费体验次数已达上限（限 %d 次），请登录或注册账号解除使用限制", guestFeatureLabel(feature), dec.Limit))
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
+}
+
 // RequireAdminMiddleware 校验当前请求必须具备管理员角色（role == "admin"），否则返回 403 Forbidden。
 func RequireAdminMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -234,8 +334,46 @@ func DailyQuotaMiddleware(limiter *ratelimit.Limiter, scope string, limit int) g
 }
 
 func rateLimitSubject(c *gin.Context) string {
-	if uid := strings.TrimSpace(logger.UserIDFromContext(c.Request.Context())); uid != "" {
+	ctx := c.Request.Context()
+	if strings.EqualFold(logger.UserRoleFromContext(ctx), model.UserRoleGuest) {
+		return "guest_ip:" + realClientIP(c)
+	}
+	if uid := strings.TrimSpace(logger.UserIDFromContext(ctx)); uid != "" {
 		return "u:" + uid
 	}
-	return "ip:" + strings.TrimSpace(c.ClientIP())
+	return "ip:" + realClientIP(c)
+}
+
+func guestQuotaSubject(c *gin.Context) string {
+	return "ip:" + realClientIP(c)
+}
+
+// realClientIP 优先解析 Cloudflare / 反向代理透传的真实客户端 IP，避免 Cloudflare Tunnel + Nginx 场景下所有游客共享 127.0.0.1。
+func realClientIP(c *gin.Context) string {
+	if cfIP := strings.TrimSpace(c.GetHeader("CF-Connecting-IP")); cfIP != "" {
+		return cfIP
+	}
+	if xff := strings.TrimSpace(c.GetHeader("X-Forwarded-For")); xff != "" {
+		first := strings.TrimSpace(strings.Split(xff, ",")[0])
+		if first != "" {
+			return first
+		}
+	}
+	if xri := strings.TrimSpace(c.GetHeader("X-Real-IP")); xri != "" {
+		return xri
+	}
+	return strings.TrimSpace(c.ClientIP())
+}
+
+func guestFeatureLabel(feature string) string {
+	switch feature {
+	case "chat":
+		return "实战对话"
+	case "champion_guide":
+		return "英雄攻略"
+	case "augment_pick":
+		return "海克斯多选一"
+	default:
+		return "AI 体验"
+	}
 }

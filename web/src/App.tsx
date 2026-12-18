@@ -16,7 +16,14 @@ import { ChatView } from './components/ChatView'
 import { KnowledgeModal } from './components/KnowledgeModal'
 import { api, getToken, setToken } from './lib/api'
 import { CatalogIndex, EMPTY_CATALOG } from './lib/catalog'
-import type { AssetCatalog, HealthStatus, ModelCatalog, SeasonProfile, User } from './types/api'
+import type {
+  AssetCatalog,
+  GuestQuotaStatus,
+  HealthStatus,
+  ModelCatalog,
+  SeasonProfile,
+  User,
+} from './types/api'
 
 const DEFAULT_SEASON_PROFILE: SeasonProfile = {
   version: '4.0',
@@ -94,10 +101,26 @@ export default function App() {
   const [season, setSeason] = useState<SeasonProfile>(DEFAULT_SEASON_PROFILE)
   const [health, setHealth] = useState<HealthStatus | null>(null)
   const [user, setUser] = useState<User | null>(null)
+  const [guestQuota, setGuestQuota] = useState<GuestQuotaStatus | null>(null)
   const [authModalOpen, setAuthModalOpen] = useState(false)
+  const [authPromptMessage, setAuthPromptMessage] = useState('')
   const [knowledgeOpen, setKnowledgeOpen] = useState(false)
 
   const catalog = useMemo(() => new CatalogIndex(rawCatalog), [rawCatalog])
+
+  const refreshGuestQuota = useCallback(async () => {
+    try {
+      const q = await api.getGuestQuota()
+      setGuestQuota(q)
+    } catch {
+      // 忽略网络或未就绪时的额度查询失败
+    }
+  }, [])
+
+  const openLoginModal = useCallback((reason = '') => {
+    setAuthPromptMessage(reason)
+    setAuthModalOpen(true)
+  }, [])
 
   const loadCatalog = useCallback(async () => {
     try {
@@ -130,6 +153,7 @@ export default function App() {
       const h = await api.getHealth()
       setHealth(h)
       if (!h.auth_enabled) {
+        setGuestQuota(null)
         api
           .getMe()
           .then(setUser)
@@ -140,17 +164,21 @@ export default function App() {
         try {
           const me = await api.getMe()
           setUser(me)
+          setGuestQuota(null)
         } catch {
+          // Token 已过期或失效时静默清除，允许游客继续免登录体验
           setToken('')
-          setAuthModalOpen(true)
+          setUser(null)
+          void refreshGuestQuota()
         }
       } else {
-        setAuthModalOpen(true)
+        // 免登录直接体验，拉取游客剩余免费体验次数
+        void refreshGuestQuota()
       }
     } catch {
       // 后端未启动时允许页面打开
     }
-  }, [loadCatalog])
+  }, [loadCatalog, refreshGuestQuota])
 
   useEffect(() => {
     void bootstrap()
@@ -165,10 +193,14 @@ export default function App() {
   const handleLogout = () => {
     setToken('')
     setUser(null)
+    setActiveConvId('')
+    setAuthModalOpen(false)
     if (health?.auth_enabled) {
-      setAuthModalOpen(true)
+      void refreshGuestQuota()
     }
   }
+
+  const isGuest = Boolean(health?.auth_enabled && !user)
 
   return (
     <div className="flex h-[100dvh] flex-col overflow-hidden">
@@ -249,7 +281,13 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => setKnowledgeOpen(true)}
+              onClick={() => {
+                if (isGuest) {
+                  openLoginModal('登录后即可管理个人攻略笔记与检索知识库')
+                  return
+                }
+                setKnowledgeOpen(true)
+              }}
               aria-label="知识库管理"
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/10 bg-[#0d182b] px-2 text-xs font-medium text-slate-200 transition hover:border-[#0ac8b9]/50 hover:text-[#5eead4] sm:h-auto sm:px-2.5 sm:py-1.5"
             >
@@ -282,7 +320,7 @@ export default function App() {
             ) : (
               <button
                 type="button"
-                onClick={() => setAuthModalOpen(true)}
+                onClick={() => openLoginModal('')}
                 className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#c8aa6e]/40 bg-[#c8aa6e]/15 px-2.5 text-xs font-semibold text-[#f0d89d] hover:bg-[#c8aa6e]/25 sm:h-auto sm:gap-1.5 sm:px-3 sm:py-1.5"
               >
                 <LogIn className="h-3.5 w-3.5" />
@@ -302,13 +340,29 @@ export default function App() {
             season={season}
             activeConvId={activeConvId}
             onSelectConv={setActiveConvId}
+            isGuest={isGuest}
+            authUserId={user?.id || ''}
+            guestQuota={guestQuota}
+            onRefreshGuestQuota={refreshGuestQuota}
+            onRequireLogin={openLoginModal}
           />
         </div>
         <div className={tab === 'guide' ? 'h-full' : 'hidden'}>
-          <ChampionGuideView catalog={catalog} season={season} />
+          <ChampionGuideView
+            catalog={catalog}
+            season={season}
+            guestQuota={guestQuota}
+            onRefreshGuestQuota={refreshGuestQuota}
+            onRequireLogin={openLoginModal}
+          />
         </div>
         <div className={tab === 'augment' ? 'h-full' : 'hidden'}>
-          <AugmentPickView catalog={catalog} />
+          <AugmentPickView
+            catalog={catalog}
+            guestQuota={guestQuota}
+            onRefreshGuestQuota={refreshGuestQuota}
+            onRequireLogin={openLoginModal}
+          />
         </div>
       </main>
 
@@ -361,9 +415,15 @@ export default function App() {
 
       <AuthModal
         open={authModalOpen}
-        canClose={!health?.auth_enabled || Boolean(user)}
+        canClose={true}
+        promptMessage={authPromptMessage}
         onClose={() => setAuthModalOpen(false)}
-        onSuccess={(u) => setUser(u)}
+        onSuccess={(u) => {
+          setUser(u)
+          setGuestQuota(null)
+          setAuthPromptMessage('')
+          setActiveConvId('')
+        }}
       />
     </div>
   )

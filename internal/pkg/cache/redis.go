@@ -108,6 +108,21 @@ func (c *RedisCache) IncrWithTTL(ctx context.Context, key string, ttl time.Durat
 	return incrWithTTLScript.Run(ctx, c.client, []string{key}, ms).Int64()
 }
 
+// GetInt 读取整数计数器当前值；键不存在时返回 (0, nil)。
+func (c *RedisCache) GetInt(ctx context.Context, key string) (int64, error) {
+	if c == nil || c.client == nil {
+		return 0, fmt.Errorf("redis is not initialized")
+	}
+	val, err := c.client.Get(ctx, key).Int64()
+	if err != nil {
+		if errors.Is(err, redis.Nil) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	return val, nil
+}
+
 // GetJSON 读取并反序列化 JSON 缓存。
 func GetJSON[T any](ctx context.Context, c *RedisCache, key string) (*T, bool, error) {
 	raw, hit, err := c.GetString(ctx, key)

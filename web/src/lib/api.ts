@@ -6,6 +6,7 @@ import type {
   AuthResult,
   ChampionGuideOutput,
   Conversation,
+  GuestQuotaStatus,
   HealthStatus,
   KnowledgeDocument,
   Message,
@@ -17,6 +18,7 @@ import type {
 } from '../types/api'
 
 const TOKEN_STORAGE_KEY = 'hextech_aram_jwt_token'
+export const CODE_GUEST_QUOTA_EXCEEDED = 42901
 
 export class ApiError extends Error {
   code: number
@@ -52,12 +54,16 @@ function buildHeaders(extra?: HeadersInit): Headers {
 }
 
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const hadToken = Boolean(getToken())
   const headers = buildHeaders(init?.headers)
   if (init?.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
 
   const resp = await fetch(url, { ...init, headers })
+  if (resp.status === 401 && hadToken) {
+    setToken('')
+  }
   const text = await resp.text()
   let parsed: ApiResponse<T> | null = null
   try {
@@ -88,6 +94,7 @@ async function streamSSE<TResult = unknown>(
   handlers: SSEHandlers<TResult>,
   signal?: AbortSignal,
 ): Promise<void> {
+  const hadToken = Boolean(getToken())
   const headers = buildHeaders({
     'Content-Type': 'application/json',
     Accept: 'text/event-stream',
@@ -99,6 +106,9 @@ async function streamSSE<TResult = unknown>(
     body: JSON.stringify(payload),
     signal,
   })
+  if (resp.status === 401 && hadToken) {
+    setToken('')
+  }
 
   const contentType = resp.headers.get('Content-Type') || ''
   if (!resp.ok || !contentType.includes('text/event-stream')) {
@@ -196,6 +206,7 @@ export const api = {
   getCatalog: () => apiFetch<AssetCatalog>('/api/v1/assets/catalog'),
   getModels: () => apiFetch<ModelCatalog>('/api/v1/models'),
   getActiveSeason: () => apiFetch<SeasonProfile>('/api/v1/season/active'),
+  getGuestQuota: () => apiFetch<GuestQuotaStatus>('/api/v1/guest/quota'),
   listSeasons: () => apiFetch<{ items: SeasonProfile[] }>('/api/v1/admin/seasons'),
   saveSeason: (
     version: string,

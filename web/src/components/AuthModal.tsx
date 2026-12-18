@@ -1,16 +1,18 @@
-import React, { useState } from 'react'
-import { AlertCircle, KeyRound, Loader2, ShieldCheck, X } from 'lucide-react'
+import React, { useEffect, useState } from 'react'
+import { AlertCircle, KeyRound, Loader2, ShieldCheck, Sparkles, X } from 'lucide-react'
 import { api, setToken } from '../lib/api'
 import type { User } from '../types/api'
 
 export function AuthModal({
   open,
   canClose,
+  promptMessage,
   onClose,
   onSuccess,
 }: {
   open: boolean
   canClose: boolean
+  promptMessage?: string
   onClose: () => void
   onSuccess: (user: User) => void
 }) {
@@ -20,6 +22,12 @@ export function AuthModal({
   const [nickname, setNickname] = useState('')
   const [loading, setLoading] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
+
+  useEffect(() => {
+    if (open) {
+      setErrorMsg('')
+    }
+  }, [open, promptMessage])
 
   if (!open) return null
 
@@ -105,6 +113,13 @@ export function AuthModal({
             注册
           </button>
         </div>
+
+        {promptMessage && (
+          <div className="mb-3 flex items-start gap-2 rounded-xl border border-[#c8aa6e]/45 bg-[#c8aa6e]/12 px-3 py-2.5 text-xs leading-relaxed text-[#f0d89d]">
+            <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[#e6c989]" />
+            <span>{promptMessage}</span>
+          </div>
+        )}
 
         {errorMsg && (
           <div className="mb-3 flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-xs text-rose-200">

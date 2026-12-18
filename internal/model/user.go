@@ -13,6 +13,7 @@ const (
 
 	UserRoleUser  = "user"
 	UserRoleAdmin = "admin"
+	UserRoleGuest = "guest"
 )
 
 // User 对应 users 表。

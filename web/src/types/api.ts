@@ -64,6 +64,20 @@ export interface AuthResult {
   user: User
 }
 
+export interface GuestFeatureQuota {
+  used: number
+  limit: number
+  remaining: number
+}
+
+export interface GuestQuotaStatus {
+  is_guest: boolean
+  limit: number
+  chat: GuestFeatureQuota
+  champion_guide: GuestFeatureQuota
+  augment_pick: GuestFeatureQuota
+}
+
 export interface ChampionAsset {
   id: string
   name: string

@@ -11,10 +11,10 @@ import {
   X,
   Zap,
 } from 'lucide-react'
-import { api } from '../lib/api'
+import { api, ApiError, CODE_GUEST_QUOTA_EXCEEDED } from '../lib/api'
 import type { CatalogIndex } from '../lib/catalog'
 import { formatFileSize, prepareImageForUpload } from '../lib/imageUpload'
-import type { AugmentPickOutput } from '../types/api'
+import type { AugmentPickOutput, GuestQuotaStatus } from '../types/api'
 import { AugmentPickCard } from './AugmentPickCard'
 import { ChampionPicker } from './ChampionPicker'
 import { AugmentIcon } from './EntityBadge'
@@ -25,7 +25,17 @@ const TIER_OPTIONS = [
   { key: '白银', rarity: 'silver', cls: 'border-slate-400/50 bg-slate-500/20 text-slate-200' },
 ]
 
-export function AugmentPickView({ catalog }: { catalog: CatalogIndex }) {
+export function AugmentPickView({
+  catalog,
+  guestQuota,
+  onRefreshGuestQuota,
+  onRequireLogin,
+}: {
+  catalog: CatalogIndex
+  guestQuota: GuestQuotaStatus | null
+  onRefreshGuestQuota: () => Promise<void>
+  onRequireLogin: (reason?: string) => void
+}) {
   const [champion, setChampion] = useState('')
   const [tier, setTier] = useState('黄金')
   const [selectedOptions, setSelectedOptions] = useState<string[]>([])
@@ -161,6 +171,15 @@ export function AugmentPickView({ catalog }: { catalog: CatalogIndex }) {
 
   const handleDecide = async () => {
     if (!canSubmit || loading) return
+
+    if (guestQuota?.is_guest && guestQuota.augment_pick.remaining <= 0) {
+      onRequireLogin(
+        `游客「海克斯多选一」免费体验次数已达上限（限 ${guestQuota.augment_pick.limit} 次），请登录或注册账号解除使用限制`,
+      )
+      return
+    }
+
+    const prevResult = result
     setLoading(true)
     setErrorMsg('')
     setResult(null)
@@ -187,11 +206,25 @@ export function AugmentPickView({ catalog }: { catalog: CatalogIndex }) {
       )
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {
+        if (err instanceof ApiError && err.code === CODE_GUEST_QUOTA_EXCEEDED) {
+          setResult(prevResult)
+          void onRefreshGuestQuota()
+          onRequireLogin(err.message)
+          return
+        }
+        if (err instanceof ApiError && err.code === 40100) {
+          setResult(prevResult)
+          onRequireLogin('登录状态已失效，请重新登录')
+          return
+        }
         setErrorMsg(err instanceof Error ? err.message : '海克斯多选一分析失败')
       }
     } finally {
       setLoading(false)
       abortRef.current = null
+      if (guestQuota?.is_guest) {
+        void onRefreshGuestQuota()
+      }
     }
   }
 
@@ -213,6 +246,23 @@ export function AugmentPickView({ catalog }: { catalog: CatalogIndex }) {
               粘贴选卡截图一键识别，或手动点选英雄与海克斯图标
             </p>
           </div>
+          {guestQuota?.is_guest && (
+            <button
+              type="button"
+              onClick={() =>
+                onRequireLogin('登录或注册召唤师账号，即可解除海克斯多选一体验次数限制')
+              }
+              className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                guestQuota.augment_pick.remaining <= 0
+                  ? 'border-amber-400/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                  : 'border-[#0ac8b9]/35 bg-[#0ac8b9]/10 text-[#5eead4] hover:border-[#0ac8b9]/60'
+              }`}
+            >
+              {guestQuota.augment_pick.remaining <= 0
+                ? '游客体验已达上限 · 登录解除限制'
+                : `游客剩余 ${guestQuota.augment_pick.remaining}/${guestQuota.augment_pick.limit} 次`}
+            </button>
+          )}
         </div>
 
         <div className="grid gap-4 lg:grid-cols-5">

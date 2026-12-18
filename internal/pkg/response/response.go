@@ -16,10 +16,11 @@ const (
 	CodeUnauthorized   = 40100
 	CodeForbidden       = 40300
 	CodeNotFound        = 40400
-	CodeConflict        = 40900
-	CodeTooManyRequests = 42900
-	CodeInternalError   = 50000
-	CodeAIError         = 50200
+	CodeConflict           = 40900
+	CodeTooManyRequests    = 42900
+	CodeGuestQuotaExceeded = 42901 // 游客免费体验次数已达上限，需登录解除限制
+	CodeInternalError      = 50000
+	CodeAIError            = 50200
 )
 
 // Body 统一 HTTP JSON 响应结构。
@@ -72,6 +73,11 @@ func Forbidden(c *gin.Context, msg string) {
 // TooManyRequests 返回 429 触发限流或每日配额超限错误。
 func TooManyRequests(c *gin.Context, msg string) {
 	Fail(c, http.StatusTooManyRequests, CodeTooManyRequests, msg)
+}
+
+// GuestQuotaExceeded 返回 429 游客单功能免费次数已达上限错误（业务码 42901，前端据此自动弹出登录框）。
+func GuestQuotaExceeded(c *gin.Context, msg string) {
+	Fail(c, http.StatusTooManyRequests, CodeGuestQuotaExceeded, msg)
 }
 
 // Conflict 返回 409 资源冲突错误（如用户名已存在）。

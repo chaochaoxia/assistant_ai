@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { AlertCircle, BookOpen, Loader2, Sparkles, Square } from 'lucide-react'
-import { api } from '../lib/api'
+import { api, ApiError, CODE_GUEST_QUOTA_EXCEEDED } from '../lib/api'
 import type { CatalogIndex } from '../lib/catalog'
-import type { ChampionGuideOutput, SeasonProfile } from '../types/api'
+import type { ChampionGuideOutput, GuestQuotaStatus, SeasonProfile } from '../types/api'
 import { ChampionGuideCard } from './ChampionGuideCard'
 import { ChampionPicker } from './ChampionPicker'
 
@@ -32,9 +32,15 @@ function loadCachedGuide(): {
 export function ChampionGuideView({
   catalog,
   season,
+  guestQuota,
+  onRefreshGuestQuota,
+  onRequireLogin,
 }: {
   catalog: CatalogIndex
   season: SeasonProfile
+  guestQuota: GuestQuotaStatus | null
+  onRefreshGuestQuota: () => Promise<void>
+  onRequireLogin: (reason?: string) => void
 }) {
   const cached = useRef(loadCachedGuide())
   const [champion, setChampion] = useState(cached.current.champion)
@@ -58,6 +64,14 @@ export function ChampionGuideView({
     const champ = champion.trim()
     if (!champ || loading) return
 
+    if (guestQuota?.is_guest && guestQuota.champion_guide.remaining <= 0) {
+      onRequireLogin(
+        `游客「英雄攻略」免费体验次数已达上限（限 ${guestQuota.champion_guide.limit} 次），请登录或注册账号解除使用限制`,
+      )
+      return
+    }
+
+    const prevResult = result
     setLoading(true)
     setErrorMsg('')
     setResult(null)
@@ -81,11 +95,25 @@ export function ChampionGuideView({
       )
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {
+        if (err instanceof ApiError && err.code === CODE_GUEST_QUOTA_EXCEEDED) {
+          setResult(prevResult)
+          void onRefreshGuestQuota()
+          onRequireLogin(err.message)
+          return
+        }
+        if (err instanceof ApiError && err.code === 40100) {
+          setResult(prevResult)
+          onRequireLogin('登录状态已失效，请重新登录')
+          return
+        }
         setErrorMsg(err instanceof Error ? err.message : '生成英雄攻略失败')
       }
     } finally {
       setLoading(false)
       abortRef.current = null
+      if (guestQuota?.is_guest) {
+        void onRefreshGuestQuota()
+      }
     }
   }
 
@@ -103,11 +131,30 @@ export function ChampionGuideView({
               聚焦「优先海克斯 · 核心联动 · 高胜率/整活出装」，自动联动实时版本数据
             </p>
           </div>
-          {catalog.raw.patch && (
-            <span className="rounded-lg border border-[#c8aa6e]/35 bg-[#c8aa6e]/10 px-2.5 py-1 text-xs font-semibold text-[#c8aa6e]">
-              版本 {catalog.raw.patch}
-            </span>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {guestQuota?.is_guest && (
+              <button
+                type="button"
+                onClick={() =>
+                  onRequireLogin('登录或注册召唤师账号，即可解除英雄攻略每日体验次数限制')
+                }
+                className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                  guestQuota.champion_guide.remaining <= 0
+                    ? 'border-amber-400/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                    : 'border-[#0ac8b9]/35 bg-[#0ac8b9]/10 text-[#5eead4] hover:border-[#0ac8b9]/60'
+                }`}
+              >
+                {guestQuota.champion_guide.remaining <= 0
+                  ? '游客体验已达上限 · 登录解除限制'
+                  : `游客剩余 ${guestQuota.champion_guide.remaining}/${guestQuota.champion_guide.limit} 次`}
+              </button>
+            )}
+            {catalog.raw.patch && (
+              <span className="rounded-lg border border-[#c8aa6e]/35 bg-[#c8aa6e]/10 px-2.5 py-1 text-xs font-semibold text-[#c8aa6e]">
+                版本 {catalog.raw.patch}
+              </span>
+            )}
+          </div>
         </div>
 
         <div>
