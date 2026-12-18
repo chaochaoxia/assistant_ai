@@ -154,11 +154,21 @@ func (s *AssetService) GetCatalog(ctx context.Context) (*AssetCatalog, error) {
 }
 
 func (s *AssetService) buildCatalog(idx *arammayhem.SearchIndex) *AssetCatalog {
-	// 反向聚合 configs/lol_dictionary.yaml 中的英雄别名（标准中文名 -> 玩家常用外号列表）
+	// 反向聚合 configs/lol_dictionary.yaml 中的英雄别名（同时按全称与简称建索引，兼容称号变更如 审判天使/正义天使·凯尔）
 	aliasesByStd := make(map[string][]string)
 	if s.dict != nil {
 		for alias, std := range s.dict.Champions {
+			std = strings.TrimSpace(std)
+			if std == "" {
+				continue
+			}
 			aliasesByStd[std] = append(aliasesByStd[std], alias)
+			if idxDot := strings.LastIndex(std, "·"); idxDot >= 0 {
+				short := strings.TrimSpace(std[idxDot+len("·"):])
+				if short != "" && short != std {
+					aliasesByStd[short] = append(aliasesByStd[short], alias)
+				}
+			}
 		}
 	}
 

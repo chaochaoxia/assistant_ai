@@ -20,24 +20,75 @@ export function ChampionPicker({
 
   const selected = useMemo(() => catalog.findChampion(value), [catalog, value])
 
-  const filtered = useMemo<ChampionAsset[]>(() => {
+  const filtered = useMemo<Array<{ champ: ChampionAsset; matchedAlias?: string }>>(() => {
     const q = query.trim().toLowerCase()
     const list = catalog.raw.champions
-    if (!q) return list.slice(0, 24)
-    return list
-      .filter((c) => {
-        if (
-          c.name.toLowerCase().includes(q) ||
-          c.title.toLowerCase().includes(q) ||
-          c.full_name.toLowerCase().includes(q) ||
-          c.en_name.toLowerCase().includes(q) ||
-          c.id.toLowerCase().includes(q)
+    if (!q) {
+      return list.slice(0, 24).map((champ) => ({ champ }))
+    }
+
+    const scored: Array<{ champ: ChampionAsset; score: number; matchedAlias?: string }> = []
+    for (const c of list) {
+      const nameL = c.name.toLowerCase()
+      const titleL = c.title.toLowerCase()
+      const fullL = c.full_name.toLowerCase()
+      const enL = c.en_name.toLowerCase()
+      const idL = c.id.toLowerCase()
+
+      let bestScore = 0
+      let matchedAlias: string | undefined
+
+      if (nameL === q || titleL === q || fullL === q || enL === q || idL === q) {
+        bestScore = 100
+      } else if (
+        nameL.startsWith(q) ||
+        titleL.startsWith(q) ||
+        enL.startsWith(q) ||
+        idL.startsWith(q)
+      ) {
+        bestScore = 80
+      } else if (
+        nameL.includes(q) ||
+        titleL.includes(q) ||
+        fullL.includes(q) ||
+        enL.includes(q) ||
+        idL.includes(q)
+      ) {
+        bestScore = 55
+      }
+
+      for (const rawAlias of c.aliases ?? []) {
+        const aL = rawAlias.toLowerCase()
+        let s = 0
+        if (aL === q) s = 98
+        else if (aL.startsWith(q)) s = 78
+        else if (aL.includes(q)) s = 50
+        if (s > bestScore) {
+          bestScore = s
+          if (aL !== nameL && aL !== titleL && aL !== fullL && aL !== enL && aL !== idL) {
+            matchedAlias = rawAlias
+          }
+        } else if (
+          s > 0 &&
+          !matchedAlias &&
+          bestScore < 100 &&
+          aL !== nameL &&
+          aL !== titleL &&
+          aL !== fullL &&
+          aL !== enL &&
+          aL !== idL
         ) {
-          return true
+          matchedAlias = rawAlias
         }
-        return (c.aliases ?? []).some((a) => a.toLowerCase().includes(q))
-      })
-      .slice(0, 24)
+      }
+
+      if (bestScore > 0) {
+        scored.push({ champ: c, score: bestScore, matchedAlias })
+      }
+    }
+
+    scored.sort((a, b) => b.score - a.score)
+    return scored.slice(0, 24).map(({ champ, matchedAlias }) => ({ champ, matchedAlias }))
   }, [catalog, query])
 
   return (
@@ -72,7 +123,7 @@ export function ChampionPicker({
             }
             if (e.key === 'Enter' && open && filtered.length > 0) {
               e.preventDefault()
-              const top = filtered[0]
+              const top = filtered[0].champ
               onChange(top.name)
               setQuery(top.name)
               setOpen(false)
@@ -114,7 +165,7 @@ export function ChampionPicker({
             {query ? `匹配到 ${filtered.length} 位英雄` : '当前版本热门梯队英雄（可直接输入搜索）'}
           </div>
           <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-            {filtered.map((ch) => (
+            {filtered.map(({ champ: ch, matchedAlias }) => (
               <button
                 key={ch.id}
                 type="button"
@@ -135,7 +186,11 @@ export function ChampionPicker({
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-xs font-semibold text-[#f0e6d2]">{ch.name}</div>
                   <div className="truncate text-[10px] text-slate-400">
-                    {ch.win_rate ? `胜率 ${ch.win_rate}` : ch.title}
+                    {matchedAlias
+                      ? `别名：${matchedAlias}`
+                      : ch.win_rate
+                        ? `胜率 ${ch.win_rate}`
+                        : ch.title}
                   </div>
                 </div>
               </button>
