@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"assistant_ai/internal/ai/guard"
-	"assistant_ai/internal/model"
 	"assistant_ai/internal/pkg/logger"
 	"assistant_ai/internal/pkg/response"
 	"assistant_ai/internal/service"
@@ -77,6 +76,15 @@ func (h *ChatHandler) CreateConversation(c *gin.Context) {
 		EnemyComp: req.EnemyComp,
 	})
 	if err != nil {
+		var limitErr *service.ConversationLimitError
+		if errors.As(err, &limitErr) {
+			if limitErr.IsGuest {
+				response.GuestQuotaExceeded(c, limitErr.Error())
+			} else {
+				response.TooManyRequests(c, limitErr.Error())
+			}
+			return
+		}
 		logger.WithContextBase(h.log, c.Request.Context()).Error("create conversation failed", zap.Error(err))
 		response.InternalError(c, "create conversation failed")
 		return
@@ -88,14 +96,6 @@ func (h *ChatHandler) CreateConversation(c *gin.Context) {
 func (h *ChatHandler) ListConversations(c *gin.Context) {
 	if h.svc == nil {
 		response.Fail(c, http.StatusServiceUnavailable, response.CodeInternalError, "chat service is not configured")
-		return
-	}
-	// 游客模式不返回公共游客历史列表，防止不同访客互相看到对话记录
-	if strings.EqualFold(logger.UserRoleFromContext(c.Request.Context()), model.UserRoleGuest) {
-		response.OK(c, gin.H{
-			"items": []any{},
-			"total": 0,
-		})
 		return
 	}
 	userID := logger.UserIDFromContext(c.Request.Context())
@@ -110,8 +110,9 @@ func (h *ChatHandler) ListConversations(c *gin.Context) {
 		return
 	}
 	response.OK(c, gin.H{
-		"items": list,
-		"total": total,
+		"items":             list,
+		"total":             total,
+		"max_conversations": h.svc.MaxConversations(c.Request.Context()),
 	})
 }
 

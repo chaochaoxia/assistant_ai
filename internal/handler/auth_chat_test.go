@@ -112,6 +112,18 @@ func (r *memConvRepo) CreateConversation(_ context.Context, c *model.Conversatio
 	return nil
 }
 
+func (r *memConvRepo) CountConversations(_ context.Context, userID string) (int64, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var n int64
+	for _, c := range r.convs {
+		if c.UserID == userID {
+			n++
+		}
+	}
+	return n, nil
+}
+
 func (r *memConvRepo) GetConversation(_ context.Context, userID, convID string) (*model.Conversation, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

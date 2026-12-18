@@ -246,8 +246,8 @@ export const api = {
   },
 
   // Conversations
-  listConversations: (limit = 30, offset = 0) =>
-    apiFetch<{ items: Conversation[]; total: number }>(
+  listConversations: (limit = 40, offset = 0) =>
+    apiFetch<{ items: Conversation[]; total: number; max_conversations?: number }>(
       `/api/v1/conversations?limit=${limit}&offset=${offset}`,
     ),
   createConversation: (body: {

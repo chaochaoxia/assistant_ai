@@ -93,6 +93,7 @@ export function ChatView({
   onRequireLogin: (reason?: string) => void
 }) {
   const [conversations, setConversations] = useState<Conversation[]>([])
+  const [maxConversations, setMaxConversations] = useState<number>(isGuest ? 3 : 30)
   const [messages, setMessages] = useState<Message[]>([])
   const [loadingList, setLoadingList] = useState(false)
   const [loadingMsgs, setLoadingMsgs] = useState(false)
@@ -120,13 +121,15 @@ export function ChatView({
   const modelDropdownRef = useRef<HTMLDivElement | null>(null)
 
   const refreshConversations = async () => {
-    if (isGuest) {
-      return
-    }
     setLoadingList(true)
     try {
       const res = await api.listConversations(40, 0)
       setConversations(res.items || [])
+      if (typeof res.max_conversations === 'number' && res.max_conversations > 0) {
+        setMaxConversations(res.max_conversations)
+      } else {
+        setMaxConversations(isGuest ? 3 : 30)
+      }
     } catch {
       // 忽略异常
     } finally {
@@ -135,10 +138,7 @@ export function ChatView({
   }
 
   useEffect(() => {
-    if (isGuest) {
-      setConversations([])
-      return
-    }
+    setMaxConversations(isGuest ? 3 : 30)
     void refreshConversations()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isGuest, authUserId])
@@ -220,7 +220,21 @@ export function ChatView({
   const activeModelOption = modelCatalog.models.find((m) => m.id === selectedModel) || modelCatalog.models[0]
   const activeConv = conversations.find((c) => c.id === activeConvId)
 
+  const effectiveMaxConvs = maxConversations || (isGuest ? 3 : 30)
+
   const handleNewConversation = async () => {
+    if (conversations.length >= effectiveMaxConvs) {
+      if (isGuest) {
+        onRequireLogin(
+          `游客最多支持创建 ${effectiveMaxConvs} 个实战会话，请登录账号解锁至 30 个会话，或删除旧会话后重试`,
+        )
+      } else {
+        setErrorMsg(
+          `实战会话数量已达上限（最多 ${effectiveMaxConvs} 个），请先删除不需要的历史会话后再新建`,
+        )
+      }
+      return
+    }
     try {
       const conv = await api.createConversation({ scene: 'chat' })
       setConversations((prev) => [conv, ...prev])
@@ -229,6 +243,11 @@ export function ChatView({
       setErrorMsg('')
       setDrawerOpen(false)
     } catch (err) {
+      if (err instanceof ApiError && err.code === CODE_GUEST_QUOTA_EXCEEDED) {
+        void refreshConversations()
+        onRequireLogin(err.message)
+        return
+      }
       setErrorMsg(err instanceof Error ? err.message : '新建会话失败')
     }
   }
@@ -245,11 +264,12 @@ export function ChatView({
     }
   }
 
-  const handleDeleteConv = async (id: string, e: React.MouseEvent) => {
-    e.stopPropagation()
+  const handleDeleteConv = async (id: string, e?: React.MouseEvent) => {
+    e?.stopPropagation()
     try {
       await api.deleteConversation(id)
       setConversations((prev) => prev.filter((c) => c.id !== id))
+      setErrorMsg('')
       if (activeConvId === id) {
         onSelectConv('')
         setMessages([])
@@ -319,12 +339,29 @@ export function ChatView({
     let targetConvId = activeConvId
     try {
       if (!targetConvId) {
+        if (conversations.length >= effectiveMaxConvs) {
+          if (isGuest) {
+            onRequireLogin(
+              `游客最多支持创建 ${effectiveMaxConvs} 个实战会话，请登录账号解锁至 30 个会话，或删除旧会话后重试`,
+            )
+          } else {
+            setErrorMsg(
+              `实战会话数量已达上限（最多 ${effectiveMaxConvs} 个），请先删除不需要的历史会话后再新建`,
+            )
+          }
+          return
+        }
         const conv = await api.createConversation({ scene: 'chat' })
         targetConvId = conv.id
         setConversations((prev) => [conv, ...prev])
         onSelectConv(conv.id)
       }
     } catch (err) {
+      if (err instanceof ApiError && err.code === CODE_GUEST_QUOTA_EXCEEDED) {
+        void refreshConversations()
+        onRequireLogin(err.message)
+        return
+      }
       if (err instanceof ApiError && err.code === 40100) {
         onRequireLogin('登录状态已失效，请重新登录')
         return
@@ -424,93 +461,119 @@ export function ChatView({
     }
   }
 
-  const renderConversationList = (closeDrawerOnSelect: boolean) => (
-    <>
-      <button
-        type="button"
-        onClick={handleNewConversation}
-        className="mb-3 flex w-full items-center justify-center gap-2 rounded-xl border border-[#0ac8b9]/50 bg-[#0ac8b9]/15 px-3 py-2.5 text-sm font-semibold text-[#5eead4] transition hover:bg-[#0ac8b9]/25"
-      >
-        <Plus className="h-4 w-4" />
-        新建实战会话
-      </button>
+  const renderConversationList = (closeDrawerOnSelect: boolean) => {
+    const reachedLimit = conversations.length >= effectiveMaxConvs
+    return (
+      <>
+        <button
+          type="button"
+          onClick={handleNewConversation}
+          className={`mb-2 flex w-full items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-sm font-semibold transition ${
+            reachedLimit
+              ? 'border-amber-400/45 bg-amber-500/12 text-amber-200 hover:bg-amber-500/20'
+              : 'border-[#0ac8b9]/50 bg-[#0ac8b9]/15 text-[#5eead4] hover:bg-[#0ac8b9]/25'
+          }`}
+        >
+          <Plus className="h-4 w-4" />
+          新建实战会话
+        </button>
 
-      <div className="min-h-0 flex-1 space-y-1 overflow-y-auto pr-1">
-        {loadingList && conversations.length === 0 ? (
-          <div className="flex items-center justify-center py-8 text-xs text-slate-500">
-            <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-            加载会话...
-          </div>
-        ) : conversations.length === 0 ? (
-          <div className="px-2 py-8 text-center text-xs leading-relaxed text-slate-500">
-            {isGuest ? (
-              <div className="space-y-2.5">
-                <p>当前为游客体验模式，对话记录仅保留在本页。</p>
-                <button
-                  type="button"
-                  onClick={() => onRequireLogin('登录后自动云端保存历史会话，并解除游客次数限制')}
-                  className="rounded-lg border border-[#c8aa6e]/40 bg-[#c8aa6e]/12 px-3 py-1.5 text-[11px] font-semibold text-[#f0d89d] hover:bg-[#c8aa6e]/20"
-                >
-                  登录保存历史记录
-                </button>
-              </div>
-            ) : (
-              '还没有历史会话，直接提问即可自动创建'
-            )}
-          </div>
-        ) : (
-          conversations.map((conv) => {
-            const active = conv.id === activeConvId
-            const champ = catalog.findChampion(conv.champion)
-            return (
-              <div
-                key={conv.id}
-                onClick={() => {
-                  onSelectConv(conv.id)
-                  if (closeDrawerOnSelect) setDrawerOpen(false)
-                }}
-                className={`group flex cursor-pointer items-center gap-2 rounded-xl border px-2.5 py-2.5 text-sm transition lg:py-2 ${
-                  active
-                    ? 'border-[#0ac8b9]/50 bg-[#0f2238] text-[#f0e6d2]'
-                    : 'border-transparent text-slate-300 hover:border-white/10 hover:bg-white/5'
-                }`}
-              >
-                {champ ? (
-                  <ChampionAvatar champion={champ} size="xs" />
-                ) : (
-                  <MessageSquare className="h-4 w-4 shrink-0 text-[#c8aa6e]/70" />
-                )}
+        <div className="mb-2.5 flex items-center justify-between px-1 text-[11px]">
+          <span className={reachedLimit ? 'font-medium text-amber-300' : 'text-slate-400'}>
+            会话 {conversations.length} / {effectiveMaxConvs}
+          </span>
+          {isGuest ? (
+            <button
+              type="button"
+              onClick={() =>
+                onRequireLogin('登录账号可解锁至 30 个云端会话，并解除单功能 3 次体验限制')
+              }
+              className="text-[#e6c989] hover:underline"
+            >
+              登录扩至 30
+            </button>
+          ) : (
+            reachedLimit && <span className="text-amber-300/90">删除旧会话可释放</span>
+          )}
+        </div>
 
-                {editingId === conv.id ? (
-                  <div
-                    className="flex flex-1 items-center gap-1"
-                    onClick={(e) => e.stopPropagation()}
+        <div className="min-h-0 flex-1 space-y-1 overflow-y-auto pr-1">
+          {loadingList && conversations.length === 0 ? (
+            <div className="flex items-center justify-center py-8 text-xs text-slate-500">
+              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+              加载会话...
+            </div>
+          ) : conversations.length === 0 ? (
+            <div className="px-2 py-8 text-center text-xs leading-relaxed text-slate-500">
+              {isGuest ? (
+                <div className="space-y-2.5">
+                  <p>游客最多可创建 {effectiveMaxConvs} 个实战会话，直接提问即可自动创建。</p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onRequireLogin('登录后可创建最多 30 个云端会话，并解除体验次数限制')
+                    }
+                    className="rounded-lg border border-[#c8aa6e]/40 bg-[#c8aa6e]/12 px-3 py-1.5 text-[11px] font-semibold text-[#f0d89d] hover:bg-[#c8aa6e]/20"
                   >
-                    <input
-                      value={editingTitle}
-                      onChange={(e) => setEditingTitle(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') void handleRenameSubmit(conv.id)
-                        if (e.key === 'Escape') setEditingId('')
-                      }}
-                      autoFocus
-                      className="w-full rounded bg-slate-900 px-1.5 py-0.5 text-xs text-white outline-none ring-1 ring-[#0ac8b9]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void handleRenameSubmit(conv.id)}
-                      className="text-emerald-400 hover:text-emerald-300"
+                    登录解锁 30 个会话
+                  </button>
+                </div>
+              ) : (
+                '还没有历史会话，直接提问即可自动创建'
+              )}
+            </div>
+          ) : (
+            conversations.map((conv) => {
+              const active = conv.id === activeConvId
+              const champ = catalog.findChampion(conv.champion)
+              return (
+                <div
+                  key={conv.id}
+                  onClick={() => {
+                    onSelectConv(conv.id)
+                    if (closeDrawerOnSelect) setDrawerOpen(false)
+                  }}
+                  className={`group flex cursor-pointer items-center gap-2 rounded-xl border px-2.5 py-2.5 text-sm transition lg:py-2 ${
+                    active
+                      ? 'border-[#0ac8b9]/50 bg-[#0f2238] text-[#f0e6d2]'
+                      : 'border-transparent text-slate-300 hover:border-white/10 hover:bg-white/5'
+                  }`}
+                >
+                  {champ ? (
+                    <ChampionAvatar champion={champ} size="xs" />
+                  ) : (
+                    <MessageSquare className="h-4 w-4 shrink-0 text-[#c8aa6e]/70" />
+                  )}
+
+                  {editingId === conv.id ? (
+                    <div
+                      className="flex flex-1 items-center gap-1"
+                      onClick={(e) => e.stopPropagation()}
                     >
-                      <Check className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ) : (
-                  <>
-                    <span className="min-w-0 flex-1 truncate text-xs font-medium">
-                      {conv.title || '新对话'}
-                    </span>
-                    {!isGuest && (
-                      <div className="flex shrink-0 items-center gap-1 lg:hidden lg:group-hover:flex">
+                      <input
+                        value={editingTitle}
+                        onChange={(e) => setEditingTitle(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void handleRenameSubmit(conv.id)
+                          if (e.key === 'Escape') setEditingId('')
+                        }}
+                        autoFocus
+                        className="w-full rounded bg-slate-900 px-1.5 py-0.5 text-xs text-white outline-none ring-1 ring-[#0ac8b9]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleRenameSubmit(conv.id)}
+                        className="text-emerald-400 hover:text-emerald-300"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <span className="min-w-0 flex-1 truncate text-xs font-medium">
+                        {conv.title || '新对话'}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-0.5">
                         <button
                           type="button"
                           onClick={(e) => {
@@ -518,7 +581,7 @@ export function ChatView({
                             setEditingId(conv.id)
                             setEditingTitle(conv.title)
                           }}
-                          className="rounded p-1 text-slate-400 hover:bg-white/10 hover:text-[#f0e6d2]"
+                          className="rounded p-1 text-slate-500 transition hover:bg-white/10 hover:text-[#f0e6d2] lg:opacity-0 lg:group-hover:opacity-100"
                           title="重命名"
                         >
                           <Pencil className="h-3 w-3" />
@@ -526,22 +589,22 @@ export function ChatView({
                         <button
                           type="button"
                           onClick={(e) => void handleDeleteConv(conv.id, e)}
-                          className="rounded p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
-                          title="删除"
+                          className="rounded p-1 text-slate-400 transition hover:bg-rose-500/20 hover:text-rose-300"
+                          title="删除会话"
                         >
-                          <Trash2 className="h-3 w-3" />
+                          <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       </div>
-                    )}
-                  </>
-                )}
-              </div>
-            )
-          })
-        )}
-      </div>
-    </>
-  )
+                    </>
+                  )}
+                </div>
+              )
+            })
+          )}
+        </div>
+      </>
+    )
+  }
 
   return (
     <div className="flex h-full min-h-0 gap-3 lg:gap-4">
@@ -563,7 +626,7 @@ export function ChatView({
             <div className="mb-3 flex items-center justify-between px-1">
               <span className="flex items-center gap-1.5 text-sm font-bold text-[#f0e6d2]">
                 <History className="h-4 w-4 text-[#0ac8b9]" />
-                历史会话（{conversations.length}）
+                历史会话（{conversations.length}/{effectiveMaxConvs}）
               </span>
               <button
                 type="button"
@@ -589,23 +652,33 @@ export function ChatView({
           >
             <History className="h-3.5 w-3.5 text-[#0ac8b9]" />
             <span>会话</span>
-            {conversations.length > 0 && (
-              <span className="rounded bg-[#0ac8b9]/20 px-1 text-[10px] text-[#5eead4]">
-                {conversations.length}
-              </span>
-            )}
+            <span className="rounded bg-[#0ac8b9]/20 px-1 text-[10px] text-[#5eead4]">
+              {conversations.length}/{effectiveMaxConvs}
+            </span>
           </button>
           <span className="min-w-0 flex-1 truncate text-center text-xs font-medium text-slate-300">
             {activeConv?.title || '新实战对话'}
           </span>
-          <button
-            type="button"
-            onClick={handleNewConversation}
-            className="inline-flex items-center gap-1 rounded-lg border border-[#0ac8b9]/40 bg-[#0ac8b9]/15 px-2.5 py-1.5 text-xs font-semibold text-[#5eead4] active:bg-[#0ac8b9]/25"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>新对话</span>
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {activeConv && (
+              <button
+                type="button"
+                onClick={() => void handleDeleteConv(activeConv.id)}
+                title="删除当前会话"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-[#0d192c] text-slate-400 active:bg-rose-500/20 active:text-rose-300"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleNewConversation}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#0ac8b9]/40 bg-[#0ac8b9]/15 px-2.5 py-1.5 text-xs font-semibold text-[#5eead4] active:bg-[#0ac8b9]/25"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>新对话</span>
+            </button>
+          </div>
         </div>
 
         {/* 消息列表 */}

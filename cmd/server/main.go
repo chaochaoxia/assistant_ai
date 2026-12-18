@@ -543,6 +543,7 @@ func main() {
 			service.WithChatRAG(ragRetriever),
 			service.WithChatAgent(chatAgent),
 			service.WithChatModels(chatEntries, visionModelName),
+			service.WithChatConversationLimits(cfg.RateLimit.MaxUserConversations, cfg.RateLimit.MaxGuestConversations),
 		)
 	}
 	if guideModel != nil {

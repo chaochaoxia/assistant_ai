@@ -32,13 +32,15 @@ type Config struct {
 }
 
 type RateLimitConfig struct {
-	Enabled             bool `mapstructure:"enabled"`
-	RequestsPerMinute   int  `mapstructure:"requests_per_minute"`
-	AIRequestsPerMinute int  `mapstructure:"ai_requests_per_minute"`
-	DailyAIQuota        int  `mapstructure:"daily_ai_quota"`
-	DailyUploadQuota    int  `mapstructure:"daily_upload_quota"`
-	GuestFeatureLimit   int  `mapstructure:"guest_feature_limit"`
-	GuestQuotaTTLDays   int  `mapstructure:"guest_quota_ttl_days"`
+	Enabled               bool `mapstructure:"enabled"`
+	RequestsPerMinute     int  `mapstructure:"requests_per_minute"`
+	AIRequestsPerMinute   int  `mapstructure:"ai_requests_per_minute"`
+	DailyAIQuota          int  `mapstructure:"daily_ai_quota"`
+	DailyUploadQuota      int  `mapstructure:"daily_upload_quota"`
+	GuestFeatureLimit     int  `mapstructure:"guest_feature_limit"`
+	GuestQuotaTTLDays     int  `mapstructure:"guest_quota_ttl_days"`
+	MaxUserConversations  int  `mapstructure:"max_user_conversations"`
+	MaxGuestConversations int  `mapstructure:"max_guest_conversations"`
 }
 
 type RedisConfig struct {
@@ -603,6 +605,8 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("rate_limit.daily_upload_quota", 50)
 	v.SetDefault("rate_limit.guest_feature_limit", 3)
 	v.SetDefault("rate_limit.guest_quota_ttl_days", 30)
+	v.SetDefault("rate_limit.max_user_conversations", 30)
+	v.SetDefault("rate_limit.max_guest_conversations", 3)
 
 	v.SetDefault("database.host", "127.0.0.1")
 	v.SetDefault("database.port", 5432)
@@ -685,8 +689,10 @@ func bindEnvVars(v *viper.Viper) {
 		"rate_limit.ai_requests_per_minute": "RATE_LIMIT_AI_RPM",
 		"rate_limit.daily_ai_quota":         "RATE_LIMIT_DAILY_AI",
 		"rate_limit.daily_upload_quota":     "RATE_LIMIT_DAILY_UPLOAD",
-		"rate_limit.guest_feature_limit":    "RATE_LIMIT_GUEST_FEATURE_LIMIT",
-		"rate_limit.guest_quota_ttl_days":   "RATE_LIMIT_GUEST_QUOTA_TTL_DAYS",
+		"rate_limit.guest_feature_limit":     "RATE_LIMIT_GUEST_FEATURE_LIMIT",
+		"rate_limit.guest_quota_ttl_days":    "RATE_LIMIT_GUEST_QUOTA_TTL_DAYS",
+		"rate_limit.max_user_conversations":  "RATE_LIMIT_MAX_USER_CONVERSATIONS",
+		"rate_limit.max_guest_conversations": "RATE_LIMIT_MAX_GUEST_CONVERSATIONS",
 		"database.host":           "DB_HOST",
 		"database.port":           "DB_PORT",
 		"database.user":           "DB_USER",

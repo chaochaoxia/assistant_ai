@@ -19,6 +19,7 @@ const (
 	requestIDCtxKey ctxKey = "request_id"
 	userIDCtxKey    ctxKey = "user_id"
 	userRoleCtxKey  ctxKey = "user_role"
+	guestKeyCtxKey  ctxKey = "guest_key"
 )
 
 // Init 根据配置初始化全局 Zap Logger。
@@ -102,6 +103,25 @@ func UserRoleFromContext(ctx context.Context) string {
 		return ""
 	}
 	if v, ok := ctx.Value(userRoleCtxKey).(string); ok {
+		return v
+	}
+	return ""
+}
+
+// WithGuestKey 将未登录游客的隔离标识（如 ip:x.x.x.x）写入 context，用于游客会话与删除强隔离。
+func WithGuestKey(ctx context.Context, guestKey string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, guestKeyCtxKey, guestKey)
+}
+
+// GuestKeyFromContext 从 context 提取未登录游客的隔离标识（正式登录用户为空字符串）。
+func GuestKeyFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if v, ok := ctx.Value(guestKeyCtxKey).(string); ok {
 		return v
 	}
 	return ""

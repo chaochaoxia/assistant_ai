@@ -3,15 +3,18 @@ package repo
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"assistant_ai/internal/model"
+	"assistant_ai/internal/pkg/logger"
 	"gorm.io/gorm"
 )
 
-// ConversationRepository 定义按 user_id 强隔离的会话与消息持久化接口。
+// ConversationRepository 定义按 user_id（游客额外按 metadata->>'guest_key'）强隔离的会话与消息持久化接口。
 type ConversationRepository interface {
 	CreateConversation(ctx context.Context, conv *model.Conversation) error
+	CountConversations(ctx context.Context, userID string) (int64, error)
 	GetConversation(ctx context.Context, userID, convID string) (*model.Conversation, error)
 	ListConversations(ctx context.Context, userID string, limit, offset int) ([]model.Conversation, int64, error)
 	UpdateConversation(ctx context.Context, userID, convID string, updates map[string]any) error
@@ -34,11 +37,27 @@ func (r *gormConversationRepo) CreateConversation(ctx context.Context, conv *mod
 	return r.db.WithContext(ctx).Create(conv).Error
 }
 
+func (r *gormConversationRepo) scopeConversationOwner(ctx context.Context, q *gorm.DB, userID string) *gorm.DB {
+	q = q.Where("user_id = ?", userID)
+	if gk := strings.TrimSpace(logger.GuestKeyFromContext(ctx)); gk != "" {
+		q = q.Where("metadata->>'guest_key' = ?", gk)
+	}
+	return q
+}
+
+func (r *gormConversationRepo) CountConversations(ctx context.Context, userID string) (int64, error) {
+	var total int64
+	q := r.scopeConversationOwner(ctx, r.db.WithContext(ctx).Model(&model.Conversation{}), userID)
+	if err := q.Count(&total).Error; err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
 func (r *gormConversationRepo) GetConversation(ctx context.Context, userID, convID string) (*model.Conversation, error) {
 	var conv model.Conversation
-	err := r.db.WithContext(ctx).
-		Where("id = ? AND user_id = ?", convID, userID).
-		First(&conv).Error
+	q := r.scopeConversationOwner(ctx, r.db.WithContext(ctx).Where("id = ?", convID), userID)
+	err := q.First(&conv).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrNotFound
@@ -57,7 +76,7 @@ func (r *gormConversationRepo) ListConversations(ctx context.Context, userID str
 	}
 
 	var total int64
-	base := r.db.WithContext(ctx).Model(&model.Conversation{}).Where("user_id = ?", userID)
+	base := r.scopeConversationOwner(ctx, r.db.WithContext(ctx).Model(&model.Conversation{}), userID)
 	if err := base.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
@@ -74,10 +93,8 @@ func (r *gormConversationRepo) UpdateConversation(ctx context.Context, userID, c
 		return nil
 	}
 	updates["updated_at"] = time.Now()
-	res := r.db.WithContext(ctx).
-		Model(&model.Conversation{}).
-		Where("id = ? AND user_id = ?", convID, userID).
-		Updates(updates)
+	q := r.scopeConversationOwner(ctx, r.db.WithContext(ctx).Model(&model.Conversation{}).Where("id = ?", convID), userID)
+	res := q.Updates(updates)
 	if res.Error != nil {
 		return res.Error
 	}
@@ -88,9 +105,8 @@ func (r *gormConversationRepo) UpdateConversation(ctx context.Context, userID, c
 }
 
 func (r *gormConversationRepo) DeleteConversation(ctx context.Context, userID, convID string) error {
-	res := r.db.WithContext(ctx).
-		Where("id = ? AND user_id = ?", convID, userID).
-		Delete(&model.Conversation{})
+	q := r.scopeConversationOwner(ctx, r.db.WithContext(ctx).Where("id = ?", convID), userID)
+	res := q.Delete(&model.Conversation{})
 	if res.Error != nil {
 		return res.Error
 	}

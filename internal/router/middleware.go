@@ -244,12 +244,13 @@ func OptionalJWTAuthMiddleware(jwtMgr *auth.JWTManager, enabled bool, defaultUse
 			return
 		}
 
-		// 未携带 Authorization：作为游客放行，由后续 GuestFeatureQuotaMiddleware 执行单功能体验次数限制
+		// 未携带 Authorization：作为游客放行，注入按真实 IP 隔离的 guest_key，并由后续中间件执行限额
 		ctx := c.Request.Context()
 		if gid := strings.TrimSpace(guestUserID); gid != "" {
 			ctx = logger.WithUserID(ctx, gid)
 		}
 		ctx = logger.WithUserRole(ctx, model.UserRoleGuest)
+		ctx = logger.WithGuestKey(ctx, guestQuotaSubject(c))
 		c.Request = c.Request.WithContext(ctx)
 		c.Next()
 	}

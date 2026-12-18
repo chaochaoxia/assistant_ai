@@ -258,17 +258,19 @@ func New(deps Dependencies) *gin.Engine {
 				guides.POST("/augment-pick", guestAugmentMW, aiLimitMW, aiDailyMW, guideHandler.PickAugment)
 			}
 
-			// 实战对话与消息收发（游客发送消息限 3 次，登录不限；游客历史会话列表返回空以保护隐私）
+			// 实战对话与会话管理（登录上限 30 个会话，未登录游客按真实 IP 强隔离上限 3 个会话，均支持删除与重命名自己的会话）
 			conversations := optionalAuth.Group("/conversations")
 			{
 				conversations.POST("", chatHandler.CreateConversation)
 				conversations.GET("", chatHandler.ListConversations)
+				conversations.PATCH("/:id", chatHandler.RenameConversation)
+				conversations.DELETE("/:id", chatHandler.DeleteConversation)
 				conversations.GET("/:id/messages", chatHandler.ListMessages)
 				conversations.POST("/:id/messages", guestChatMW, aiLimitMW, aiDailyMW, chatHandler.SendMessage)
 			}
 		}
 
-		// 严格受 JWT 保护的个人账号、会话管理与知识库/后台管理接口
+		// 严格受 JWT 保护的个人账号与知识库/后台管理接口
 		protected := v1.Group("")
 		protected.Use(JWTAuthMiddleware(deps.JWTManager, !deps.AuthDisabled, deps.DefaultUserID))
 		if activeLimiter != nil {
@@ -276,10 +278,6 @@ func New(deps Dependencies) *gin.Engine {
 		}
 		{
 			protected.GET("/auth/me", authHandler.Me)
-
-			// 历史会话重命名与删除（需登录）
-			protected.PATCH("/conversations/:id", chatHandler.RenameConversation)
-			protected.DELETE("/conversations/:id", chatHandler.DeleteConversation)
 
 			// RAG 知识库文档管理、混合检索与版本同步（需登录，公共知识与版本同步仅管理员可操作）
 			knowledge := protected.Group("/knowledge")

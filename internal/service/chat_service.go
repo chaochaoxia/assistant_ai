@@ -16,6 +16,7 @@ import (
 	"assistant_ai/internal/ai/rewriter"
 	"assistant_ai/internal/config"
 	"assistant_ai/internal/model"
+	"assistant_ai/internal/pkg/logger"
 	"assistant_ai/internal/repo"
 	"github.com/cloudwego/eino/callbacks"
 	"github.com/cloudwego/eino/components"
@@ -30,10 +31,30 @@ var (
 	ErrFileNotConfigured    = errors.New("file upload service is not configured")
 )
 
+const (
+	defaultMaxUserConversations  = 30
+	defaultMaxGuestConversations = 3
+)
+
+// ConversationLimitError 表示当前用户或游客的实战会话数量已达上限。
+type ConversationLimitError struct {
+	IsGuest bool
+	Limit   int
+	Current int
+}
+
+func (e *ConversationLimitError) Error() string {
+	if e.IsGuest {
+		return fmt.Sprintf("游客最多支持创建 %d 个实战会话，请登录账号解锁至 %d 个会话，或删除旧会话后重试", e.Limit, defaultMaxUserConversations)
+	}
+	return fmt.Sprintf("实战会话数量已达上限（最多 %d 个），请先删除不需要的历史会话后再新建", e.Limit)
+}
+
 // ConversationMetadata 保存在 conversations.metadata JSONB 中的业务上下文。
 type ConversationMetadata struct {
 	Band      string `json:"band,omitempty"`
 	EnemyComp string `json:"enemy_comp,omitempty"`
+	GuestKey  string `json:"guest_key,omitempty"`
 }
 
 // CreateConversationInput 新建会话参数。
@@ -117,6 +138,18 @@ func WithChatModels(entries []ChatModelEntry, visionModelName string) ChatOption
 	}
 }
 
+// WithChatConversationLimits 配置正式用户与未登录游客各自可创建的最大实战会话数（默认 30 / 3）。
+func WithChatConversationLimits(userLimit, guestLimit int) ChatOption {
+	return func(s *ChatService) {
+		if userLimit > 0 {
+			s.maxUserConvs = userLimit
+		}
+		if guestLimit > 0 {
+			s.maxGuestConvs = guestLimit
+		}
+	}
+}
+
 // ChatService 负责多用户隔离的会话管理与多轮上下文对话（支持当前轮看图 + 历史纯文本记忆 + RAG 知识增强 + MCP 工具调用 + 按轮次切换模型）。
 type ChatService struct {
 	convRepo        repo.ConversationRepository
@@ -134,6 +167,8 @@ type ChatService struct {
 	optimizer       *rewriter.QueryOptimizer
 	modelName       string
 	maxMessages     int
+	maxUserConvs    int
+	maxGuestConvs   int
 }
 
 // NewChatService 创建多轮对话服务。
@@ -153,13 +188,15 @@ func NewChatService(
 		maxMessages = 20
 	}
 	svc := &ChatService{
-		convRepo:    convRepo,
-		chatModel:   chatModel,
-		prompts:     prompts,
-		cbHandler:   callback.NewZapHandler(log),
-		log:         log,
-		modelName:   modelName,
-		maxMessages: maxMessages,
+		convRepo:      convRepo,
+		chatModel:     chatModel,
+		prompts:       prompts,
+		cbHandler:     callback.NewZapHandler(log),
+		log:           log,
+		modelName:     modelName,
+		maxMessages:   maxMessages,
+		maxUserConvs:  defaultMaxUserConversations,
+		maxGuestConvs: defaultMaxGuestConversations,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -169,11 +206,42 @@ func NewChatService(
 	return svc
 }
 
-// CreateConversation 为当前用户创建新会话。
+// MaxConversations 返回当前请求身份允许同时保留的最大实战会话数量（登录 30 / 游客 3）。
+func (s *ChatService) MaxConversations(ctx context.Context) int {
+	if strings.EqualFold(logger.UserRoleFromContext(ctx), model.UserRoleGuest) {
+		if s.maxGuestConvs > 0 {
+			return s.maxGuestConvs
+		}
+		return defaultMaxGuestConversations
+	}
+	if s.maxUserConvs > 0 {
+		return s.maxUserConvs
+	}
+	return defaultMaxUserConversations
+}
+
+// CreateConversation 为当前用户（或按 guest_key 隔离的游客）创建新会话，并校验会话数量上限。
 func (s *ChatService) CreateConversation(ctx context.Context, userID string, in CreateConversationInput) (*model.Conversation, error) {
+	isGuest := strings.EqualFold(logger.UserRoleFromContext(ctx), model.UserRoleGuest)
+	maxConvs := s.MaxConversations(ctx)
+	if maxConvs > 0 {
+		current, err := s.convRepo.CountConversations(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		if int(current) >= maxConvs {
+			return nil, &ConversationLimitError{
+				IsGuest: isGuest,
+				Limit:   maxConvs,
+				Current: int(current),
+			}
+		}
+	}
+
 	metaBytes, err := json.Marshal(ConversationMetadata{
 		Band:      strings.TrimSpace(in.Band),
 		EnemyComp: strings.TrimSpace(in.EnemyComp),
+		GuestKey:  strings.TrimSpace(logger.GuestKeyFromContext(ctx)),
 	})
 	if err != nil {
 		return nil, err
